@@ -13,6 +13,28 @@ export function useDashboard() {
   });
 }
 
+export function useIncidents(tab = 'active') {
+  return useQuery({
+    queryKey: ['incidents', tab],
+    queryFn: async () => {
+      const params = { limit: 50 };
+      if (tab === 'resolved') {
+        params.status = 'RESOLVED';
+      }
+      const { data } = await api.get('/api/incidents', { params });
+      if (tab === 'active') {
+        return {
+          ...data,
+          items: data.items.filter((item) => item.active),
+        };
+      }
+      return data;
+    },
+    refetchInterval: 10000,
+    placeholderData: keepPreviousData,
+  });
+}
+
 export function useCreateService() {
   const qc = useQueryClient();
   return useMutation({
@@ -35,6 +57,7 @@ export function useUpdateService() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['incidents'] });
     },
   });
 }
@@ -47,6 +70,7 @@ export function useDeleteService() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['incidents'] });
     },
   });
 }
@@ -75,6 +99,43 @@ export function useIncident(id) {
   });
 }
 
+function applyOptimisticIncidentStatus(qc, id, nextStatus) {
+  const prevDashboard = qc.getQueryData(['dashboard']);
+  const prevIncidents = qc.getQueriesData({ queryKey: ['incidents'] });
+
+  const isActive = nextStatus !== 'RESOLVED';
+
+  if (prevDashboard) {
+    qc.setQueryData(['dashboard'], (old) => {
+      if (!old) return old;
+      const updatedOpen = isActive
+        ? old.openIncidents.map((inc) => (inc._id === id ? { ...inc, status: nextStatus } : inc))
+        : old.openIncidents.filter((inc) => inc._id !== id);
+      return {
+        ...old,
+        openIncidents: updatedOpen,
+        kpis: {
+          ...old.kpis,
+          openIncidents: updatedOpen.length,
+        },
+      };
+    });
+  }
+
+  for (const [queryKey] of prevIncidents) {
+    qc.setQueryData(queryKey, (old) => {
+      if (!old?.items) return old;
+      const tab = queryKey[1];
+      const nextItems = old.items
+        .map((inc) => (inc._id === id ? { ...inc, status: nextStatus, active: isActive } : inc))
+        .filter((inc) => (tab === 'active' ? inc.active : true));
+      return { ...old, items: nextItems };
+    });
+  }
+
+  return { prevDashboard, prevIncidents };
+}
+
 export function useAcknowledgeIncident() {
   const qc = useQueryClient();
   return useMutation({
@@ -82,8 +143,24 @@ export function useAcknowledgeIncident() {
       const { data } = await api.patch(`/api/incidents/${id}/acknowledge`);
       return data.incident;
     },
-    onSuccess: (_data, id) => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ['dashboard'] });
+      await qc.cancelQueries({ queryKey: ['incidents'] });
+      return applyOptimisticIncidentStatus(qc, id, 'ACKNOWLEDGED');
+    },
+    onError: (_err, _id, context) => {
+      if (context?.prevDashboard) {
+        qc.setQueryData(['dashboard'], context.prevDashboard);
+      }
+      if (context?.prevIncidents) {
+        for (const [queryKey, data] of context.prevIncidents) {
+          qc.setQueryData(queryKey, data);
+        }
+      }
+    },
+    onSettled: (_data, _err, id) => {
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['incidents'] });
       qc.invalidateQueries({ queryKey: ['incident', id] });
     },
   });
@@ -96,8 +173,24 @@ export function useResolveIncident() {
       const { data } = await api.patch(`/api/incidents/${id}/resolve`);
       return data.incident;
     },
-    onSuccess: (_data, id) => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ['dashboard'] });
+      await qc.cancelQueries({ queryKey: ['incidents'] });
+      return applyOptimisticIncidentStatus(qc, id, 'RESOLVED');
+    },
+    onError: (_err, _id, context) => {
+      if (context?.prevDashboard) {
+        qc.setQueryData(['dashboard'], context.prevDashboard);
+      }
+      if (context?.prevIncidents) {
+        for (const [queryKey, data] of context.prevIncidents) {
+          qc.setQueryData(queryKey, data);
+        }
+      }
+    },
+    onSettled: (_data, _err, id) => {
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['incidents'] });
       qc.invalidateQueries({ queryKey: ['incident', id] });
     },
   });
@@ -112,6 +205,7 @@ export function useSimulateCostSpike() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['incidents'] });
     },
   });
 }

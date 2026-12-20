@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { AppError } from '../utils/AppError.js';
 
 /**
@@ -18,5 +19,19 @@ export const validate =
       return next(new AppError(400, 'VALIDATION_ERROR', 'Invalid input', details));
     }
     req[source] = result.data;
+    return next();
+  };
+
+/**
+ * Validates that req.params[paramName] is a valid Mongo ObjectId, or throws 400 INVALID_ID.
+ * @param {string} [paramName='id'] - Route parameter name.
+ * @returns {import('express').RequestHandler}
+ */
+export const validateObjectId =
+  (paramName = 'id') =>
+  (req, _res, next) => {
+    if (!mongoose.Types.ObjectId.isValid(req.params[paramName])) {
+      return next(new AppError(400, 'INVALID_ID', `Invalid ${paramName}`));
+    }
     return next();
   };

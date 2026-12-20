@@ -8,6 +8,8 @@ import { notFound, errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/auth.js';
 import serviceRoutes from './routes/services.js';
 import incidentRoutes from './routes/incidents.js';
+import costRoutes from './routes/costs.js';
+import dashboardRoutes from './routes/dashboard.js';
 
 /**
  * Creates and configures the Express application without binding a port.
@@ -52,6 +54,8 @@ export function createApp() {
   app.use('/api/auth', authRoutes);
   app.use('/api/services', serviceRoutes);
   app.use('/api/incidents', incidentRoutes);
+  app.use('/api/costs', costRoutes);
+  app.use('/api/dashboard', dashboardRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

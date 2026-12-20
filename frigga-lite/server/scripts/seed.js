@@ -1,130 +1,238 @@
-import bcrypt from 'bcryptjs';
-import { connectDB, disconnectDB } from '../src/config/db.js';
-import { User } from '../src/models/User.js';
-import { Service } from '../src/models/Service.js';
+import bcrypt from 'bcrypt';
+import { connect, disconnect } from '../src/config/db.js';
+import { env } from '../src/config/env.js';
 import { CheckResult } from '../src/models/CheckResult.js';
-import { Incident } from '../src/models/Incident.js';
 import { CostLog } from '../src/models/CostLog.js';
+import { CLOUD_SERVICES } from '../src/models/enums.js';
+import { Incident } from '../src/models/Incident.js';
+import { Service } from '../src/models/Service.js';
+import { User } from '../src/models/User.js';
+import { BASE_HOURLY_CENTS, truncateToHour } from '../src/services/costSimulator.js';
 import { logger } from '../src/utils/logger.js';
 
-async function seed() {
-  await connectDB();
+/**
+ * Deterministic PRNG (mulberry32) so seeded cost data is identical on every run.
+ * @param {number} seed
+ * @returns {() => number}
+ */
+function createSeededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
-  const demoEmail = 'demo@frigga.dev';
-  let user = await User.findOne({ email: demoEmail });
-  if (!user) {
-    const passwordHash = await bcrypt.hash('password123', 10);
-    user = await User.create({
-      name: 'Demo SRE',
-      email: demoEmail,
-      passwordHash,
-      role: 'admin',
-    });
+/**
+ * Idempotently seeds the demo user, 4 services, 7 days of hourly CostLogs, and 3 resolved incidents.
+ * @returns {Promise<void>}
+ */
+async function seed() {
+  await connect();
+
+  const demoEmail = 'demo@frigga-lite.dev';
+  const existingUser = await User.findOne({ email: demoEmail });
+  if (existingUser) {
+    const existingServices = await Service.find({ owner: existingUser._id }).select('_id').lean();
+    const svcIds = existingServices.map((s) => s._id);
+    await Promise.all([
+      CheckResult.deleteMany({ serviceId: { $in: svcIds } }),
+      Service.deleteMany({ owner: existingUser._id }),
+      Incident.deleteMany({ ownerId: existingUser._id }),
+      CostLog.deleteMany({ ownerId: existingUser._id }),
+      User.deleteOne({ _id: existingUser._id }),
+    ]);
   }
 
-  await Promise.all([
-    Service.deleteMany({ ownerId: user._id }),
-    Incident.deleteMany({ ownerId: user._id }),
-    CostLog.deleteMany({ ownerId: user._id }),
-  ]);
+  const passwordHash = await bcrypt.hash('Demo1234!', 10);
+  const user = await User.create({
+    email: demoEmail,
+    passwordHash,
+    name: 'Demo',
+    dailyBudgetCents: 12000,
+  });
+
+  const apiBaseUrl = (
+    process.env.SEED_API_URL ||
+    process.env.API_BASE_URL ||
+    `http://localhost:${env.PORT}`
+  ).replace(/\/+$/, '');
 
   const services = await Service.insertMany([
     {
-      ownerId: user._id,
-      name: 'Core Auth API',
-      url: 'https://httpbin.org/status/200',
-      environment: 'prod',
-      region: 'us-east-1',
-      status: 'healthy',
-      lastLatencyMs: 142,
+      owner: user._id,
+      name: 'Example Portal',
+      url: 'https://example.com',
+      currentStatus: 'UP',
+      lastLatencyMs: 95,
+      lastStatusCode: 200,
       lastCheckedAt: new Date(),
-      monthlyBudgetUsd: 320,
     },
     {
-      ownerId: user._id,
-      name: 'Billing Webhook Gateway',
-      url: 'https://httpbin.org/delay/1',
-      environment: 'prod',
-      region: 'eu-west-1',
-      status: 'degraded',
-      latencyThresholdMs: 700,
-      lastLatencyMs: 965,
+      owner: user._id,
+      name: 'Wikipedia Edge',
+      url: 'https://www.wikipedia.org',
+      currentStatus: 'UP',
+      lastLatencyMs: 140,
+      lastStatusCode: 200,
       lastCheckedAt: new Date(),
-      monthlyBudgetUsd: 240,
     },
     {
-      ownerId: user._id,
-      name: 'Inference Worker Pool',
-      url: 'https://httpbin.org/status/503',
-      environment: 'staging',
-      region: 'us-west-2',
-      status: 'down',
-      lastLatencyMs: 410,
+      owner: user._id,
+      name: 'GitHub API',
+      url: 'https://api.github.com',
+      currentStatus: 'UP',
+      lastLatencyMs: 110,
+      lastStatusCode: 200,
       lastCheckedAt: new Date(),
-      monthlyBudgetUsd: 480,
+    },
+    {
+      owner: user._id,
+      name: 'Frigga-Lite API',
+      url: `${apiBaseUrl}/health`,
+      currentStatus: 'UP',
+      lastLatencyMs: 18,
+      lastStatusCode: 200,
+      lastCheckedAt: new Date(),
     },
   ]);
 
-  const now = Date.now();
-  const checkDocs = [];
+  const now = new Date();
+  const currentHour = truncateToHour(now);
+  const todayUtcStart = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const threeDaysAgoStr = new Date(todayUtcStart.getTime() - 3 * 24 * 3600 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  const rand = createSeededRandom(42);
   const costDocs = [];
 
-  for (const svc of services) {
-    for (let i = 12; i >= 1; i -= 1) {
-      const ts = new Date(now - i * 5 * 60 * 1000);
-      const isDown = svc.status === 'down' && i <= 3;
-      const isDegraded = svc.status === 'degraded' && i <= 4;
-      const latencyMs = isDown ? 420 : isDegraded ? 920 + i * 15 : 110 + (i % 5) * 18;
+  for (let dayOffset = 6; dayOffset >= 0; dayOffset -= 1) {
+    const dayStart = new Date(todayUtcStart.getTime() - dayOffset * 24 * 3600 * 1000);
+    const dayStr = dayStart.toISOString().slice(0, 10);
 
-      checkDocs.push({
-        serviceId: svc._id,
-        ok: !isDown,
-        state: isDown ? 'down' : isDegraded ? 'degraded' : 'healthy',
-        statusCode: isDown ? 503 : 200,
-        latencyMs,
-        reason: isDown ? 'Unexpected status 503 (expected 200)' : isDegraded ? 'High latency' : 'OK',
-        checkedAt: ts,
-      });
+    for (let hour = 0; hour < 24; hour += 1) {
+      const bucket = new Date(dayStart.getTime() + hour * 3600 * 1000);
+      if (bucket > currentHour) continue;
 
-      const isSpike = svc.status === 'down' && i === 2;
-      const base = svc.monthlyBudgetUsd / 720;
-      const computeUsd = Number((base * 0.65 * (isSpike ? 2.9 : 1)).toFixed(4));
-      const networkUsd = Number((base * 0.25 * (isSpike ? 2.7 : 1)).toFixed(4));
-      const storageUsd = Number((base * 0.1).toFixed(4));
+      for (const serviceName of CLOUD_SERVICES) {
+        const factor = 0.85 + 0.3 * rand();
+        let amountCents = Math.round(BASE_HOURLY_CENTS[serviceName] * factor);
 
-      costDocs.push({
-        serviceId: svc._id,
-        ownerId: user._id,
-        computeUsd,
-        networkUsd,
-        storageUsd,
-        totalUsd: Number((computeUsd + networkUsd + storageUsd).toFixed(4)),
-        isAnomaly: isSpike,
-        zScore: isSpike ? 3.12 : 0.2,
-        recordedAt: ts,
-      });
+        if (dayStr === threeDaysAgoStr && serviceName === 'RDS' && hour >= 14 && hour <= 17) {
+          amountCents *= 8;
+        }
+
+        costDocs.push({
+          ownerId: user._id,
+          serviceName,
+          bucket,
+          amountCents,
+        });
+      }
     }
   }
 
-  await CheckResult.insertMany(checkDocs);
   await CostLog.insertMany(costDocs);
 
-  await Incident.create({
-    serviceId: services[2]._id,
-    ownerId: user._id,
-    title: 'Inference Worker Pool is unreachable (Unexpected status 503)',
-    description: 'Automated health check detected 3 consecutive failures for Inference Worker Pool.',
-    status: 'open',
-    severity: 'high',
-    rootCauseHint: 'Concurrent compute/network cost spike suggests retry storm or autoscaling loop.',
-    aiSummary:
-      'Service "Inference Worker Pool" (staging, us-west-2) entered an incident state after 3 consecutive HTTP 503 responses. Cost correlation detected an anomalous spend spike (z=3.12) in the same window.',
-    correlatedCostSpike: true,
-    openedAt: new Date(now - 10 * 60 * 1000),
+  const h = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3600 * 1000);
+
+  await Incident.insertMany([
+    {
+      ownerId: user._id,
+      serviceId: services[2]._id,
+      type: 'SERVICE_DOWN',
+      severity: 'HIGH',
+      status: 'RESOLVED',
+      active: false,
+      dedupKey: `SERVICE_DOWN:${services[2]._id}`,
+      title: 'GitHub API is down',
+      details: { failures: 2, latencyMs: null, threshold: 800 },
+      openedAt: h(72),
+      acknowledgedAt: new Date(h(72).getTime() + 5 * 60000),
+      resolvedAt: new Date(h(72).getTime() + 18 * 60000),
+      resolvedBy: 'USER',
+      timeline: [
+        { at: h(72), event: 'OPENED', note: 'GitHub API is down' },
+        {
+          at: new Date(h(72).getTime() + 5 * 60000),
+          event: 'ACKNOWLEDGED',
+          note: 'Investigating upstream 502',
+        },
+        {
+          at: new Date(h(72).getTime() + 18 * 60000),
+          event: 'RESOLVED',
+          note: 'Resolved by user',
+        },
+      ],
+    },
+    {
+      ownerId: user._id,
+      serviceId: null,
+      type: 'COST_BUDGET',
+      severity: 'HIGH',
+      status: 'RESOLVED',
+      active: false,
+      dedupKey: `COST_BUDGET:${threeDaysAgoStr}`,
+      title: `Daily budget exceeded on ${threeDaysAgoStr}`,
+      details: { date: threeDaysAgoStr, budgetCents: 12000 },
+      openedAt: h(60),
+      acknowledgedAt: new Date(h(60).getTime() + 10 * 60000),
+      resolvedAt: new Date(h(60).getTime() + 40 * 60000),
+      resolvedBy: 'AUTO',
+      timeline: [
+        { at: h(60), event: 'OPENED', note: `Daily budget exceeded on ${threeDaysAgoStr}` },
+        {
+          at: new Date(h(60).getTime() + 10 * 60000),
+          event: 'ACKNOWLEDGED',
+          note: 'RDS read-replica spike identified',
+        },
+        {
+          at: new Date(h(60).getTime() + 40 * 60000),
+          event: 'AUTO_RESOLVED',
+          note: 'New UTC day started',
+        },
+      ],
+    },
+    {
+      ownerId: user._id,
+      serviceId: services[1]._id,
+      type: 'HIGH_LATENCY',
+      severity: 'MEDIUM',
+      status: 'RESOLVED',
+      active: false,
+      dedupKey: `HIGH_LATENCY:${services[1]._id}`,
+      title: 'Wikipedia Edge high latency',
+      details: { failures: 0, latencyMs: 1120, threshold: 800 },
+      openedAt: h(24),
+      acknowledgedAt: new Date(h(24).getTime() + 4 * 60000),
+      resolvedAt: new Date(h(24).getTime() + 12 * 60000),
+      resolvedBy: 'AUTO',
+      timeline: [
+        { at: h(24), event: 'OPENED', note: 'Wikipedia Edge high latency' },
+        {
+          at: new Date(h(24).getTime() + 4 * 60000),
+          event: 'ACKNOWLEDGED',
+          note: 'Monitoring edge latency',
+        },
+        {
+          at: new Date(h(24).getTime() + 12 * 60000),
+          event: 'AUTO_RESOLVED',
+          note: 'Recovered: 2 consecutive fast checks',
+        },
+      ],
+    },
+  ]);
+
+  logger.info('Seed completed', {
+    email: demoEmail,
+    services: services.length,
+    costLogs: costDocs.length,
   });
 
-  logger.info('Seed completed successfully', { email: demoEmail, services: services.length });
-  await disconnectDB();
+  await disconnect();
 }
 
 seed().catch((err) => {

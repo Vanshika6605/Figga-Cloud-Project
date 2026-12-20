@@ -1,24 +1,36 @@
 import cron from 'node-cron';
+import { runCostTick } from '../services/costSimulator.js';
 import { runChecksTick } from '../services/monitorService.js';
 import { logger } from '../utils/logger.js';
 
 const CHECK_CRON_EXPRESSION = '*/30 * * * * *';
+const COST_CRON_EXPRESSION = '0 */5 * * * *';
 
 /**
- * Starts the 30-second background health-check cron job and returns a stop() handle.
- * @returns {() => void} Function to stop the scheduled cron job.
+ * Starts the 30-second health-check and 5-minute cost-simulation cron jobs and returns a stop() handle.
+ * @returns {() => void} Function to stop all scheduled cron jobs.
  */
 export function startScheduler() {
-  const task = cron.schedule(CHECK_CRON_EXPRESSION, () => {
+  const checkTask = cron.schedule(CHECK_CRON_EXPRESSION, () => {
     runChecksTick().catch((err) => {
       logger.error('Unhandled error in scheduled check tick', { error: err.message });
     });
   });
 
-  logger.info('Background check scheduler started', { cron: CHECK_CRON_EXPRESSION });
+  const costTask = cron.schedule(COST_CRON_EXPRESSION, () => {
+    runCostTick().catch((err) => {
+      logger.error('Unhandled error in scheduled cost tick', { error: err.message });
+    });
+  });
+
+  logger.info('Background schedulers started', {
+    checkCron: CHECK_CRON_EXPRESSION,
+    costCron: COST_CRON_EXPRESSION,
+  });
 
   return function stop() {
-    task.stop();
-    logger.info('Background check scheduler stopped');
+    checkTask.stop();
+    costTask.stop();
+    logger.info('Background schedulers stopped');
   };
 }

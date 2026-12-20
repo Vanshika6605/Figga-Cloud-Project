@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import { getDashboardOverview } from '../controllers/dashboard.controller.js';
+import { overview } from '../controllers/dashboardController.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
 
 router.use(requireAuth);
-router.get('/overview', getDashboardOverview);
+
+router.get('/', overview);
 
 export default router;

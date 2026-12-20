@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
-import { useIncident } from '../api/hooks.js';
+import { Activity, AlertTriangle, DollarSign, Sparkles, X } from 'lucide-react';
+import { useGenerateSummary, useIncident } from '../api/hooks.js';
 import { formatRelativeTime } from '../lib/format.js';
 import { Skeleton } from './Skeleton.jsx';
 
@@ -17,6 +17,12 @@ const STATUS_CLASSES = {
   RESOLVED: 'border-status-up/40 bg-status-up/15 text-status-up',
 };
 
+const SIGNAL_META = {
+  INCIDENT: { label: 'Incident', Icon: AlertTriangle, color: 'text-status-down' },
+  COST: { label: 'Cost', Icon: DollarSign, color: 'text-status-degraded' },
+  LATENCY: { label: 'Latency', Icon: Activity, color: 'text-sky-400' },
+};
+
 function formatDuration(openedAt, resolvedAt) {
   if (!openedAt) return '—';
   const start = new Date(openedAt).getTime();
@@ -28,13 +34,27 @@ function formatDuration(openedAt, resolvedAt) {
   return `${hrs}h ${rem}m`;
 }
 
+function formatOffset(offsetMinutes) {
+  const n = Number(offsetMinutes) || 0;
+  if (n < 0) return `${Math.abs(n)} min before`;
+  if (n > 0) return `${n} min after`;
+  return '0 min';
+}
+
 export function IncidentDrawer({ incidentId, onClose, onAcknowledge, onResolve, pendingId }) {
-  const { data: incident, isLoading, isError, error, refetch } = useIncident(incidentId);
+  const { data, isLoading, isError, error, refetch } = useIncident(incidentId);
+  const generateSummary = useGenerateSummary();
   const drawerRef = useRef(null);
   const closeBtnRef = useRef(null);
 
+  const incident = data?.incident;
+  const signals = [...(data?.signals || [])].sort(
+    (a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime()
+  );
+
   useEffect(() => {
     if (!incidentId) return undefined;
+    generateSummary.reset();
     setTimeout(() => closeBtnRef.current?.focus(), 0);
 
     const handleKeyDown = (e) => {
@@ -72,7 +92,11 @@ export function IncidentDrawer({ incidentId, onClose, onAcknowledge, onResolve, 
     incident?.details && typeof incident.details === 'object'
       ? Object.entries(incident.details)
       : [];
-  const signals = incident?.relatedSignals || incident?.signals || [];
+
+  const summaryErrorMsg =
+    generateSummary.error?.code === 'RATE_LIMITED'
+      ? 'Try again in a minute'
+      : generateSummary.error?.message;
 
   return (
     <div className="fixed inset-0 z-50">
@@ -192,6 +216,87 @@ export function IncidentDrawer({ incidentId, onClose, onAcknowledge, onResolve, 
                 </div>
               )}
 
+              <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                    <h3 className="font-semibold uppercase tracking-wider text-slate-300">
+                      AI summary
+                    </h3>
+                    {incident.aiSummary?.source && (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                        {incident.aiSummary.source === 'LLM' ? 'AI' : 'Template'}
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={generateSummary.isPending}
+                    onClick={() => generateSummary.mutate(incident._id)}
+                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-sky-400"
+                  >
+                    {generateSummary.isPending
+                      ? 'Generating...'
+                      : incident.aiSummary?.text
+                        ? 'Regenerate'
+                        : 'Generate summary'}
+                  </button>
+                </div>
+
+                {summaryErrorMsg && (
+                  <p role="alert" className="mt-2 text-red-300">
+                    {summaryErrorMsg}
+                  </p>
+                )}
+
+                {generateSummary.isPending ? (
+                  <Skeleton className="mt-2.5 h-10 w-full" />
+                ) : incident.aiSummary?.text ? (
+                  <>
+                    <p className="mt-2 leading-relaxed text-slate-200">{incident.aiSummary.text}</p>
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      AI-generated hint, verify before acting
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-2 text-slate-400">Not generated yet</p>
+                )}
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+                <h3 className="font-semibold uppercase tracking-wider text-slate-300">
+                  Related signals
+                </h3>
+                {signals.length === 0 ? (
+                  <p className="mt-2 text-slate-400">No related signals in a 15-minute window</p>
+                ) : (
+                  <ul className="mt-2.5 space-y-2">
+                    {signals.map((sig, idx) => {
+                      const meta = SIGNAL_META[sig.kind] || SIGNAL_META.INCIDENT;
+                      const Icon = meta.Icon;
+                      return (
+                        <li
+                          key={idx}
+                          className="flex items-start justify-between gap-2 rounded-lg bg-slate-950/70 px-2.5 py-2"
+                        >
+                          <div className="flex items-start gap-2">
+                            <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${meta.color}`} />
+                            <div>
+                              <span className={`font-semibold ${meta.color}`}>{meta.label}: </span>
+                              <span className="text-slate-200">{sig.text}</span>
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[11px] text-slate-400">
+                            {formatOffset(sig.offsetMinutes)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+
               <section>
                 <h3 className="mb-2 font-semibold uppercase tracking-wider text-slate-400">
                   Evidence
@@ -233,37 +338,6 @@ export function IncidentDrawer({ incidentId, onClose, onAcknowledge, onResolve, 
                     </li>
                   ))}
                 </ol>
-              </section>
-
-              <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
-                <h3 className="font-semibold uppercase tracking-wider text-slate-400">
-                  Related signals
-                </h3>
-                {signals.length > 0 ? (
-                  <ul className="mt-2 list-disc space-y-1 pl-4 text-slate-300">
-                    {signals.map((sig, idx) => (
-                      <li key={idx}>{typeof sig === 'string' ? sig : JSON.stringify(sig)}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-1.5 text-slate-400">None found</p>
-                )}
-              </section>
-
-              <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold uppercase tracking-wider text-slate-400">
-                    AI summary
-                  </h3>
-                  {incident.aiSummary?.source && (
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                      {incident.aiSummary.source}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 leading-relaxed text-slate-300">
-                  {incident.aiSummary?.text || 'Not generated yet'}
-                </p>
               </section>
             </>
           ) : null}

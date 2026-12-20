@@ -93,9 +93,23 @@ export function useIncident(id) {
     queryKey: ['incident', id],
     queryFn: async () => {
       const { data } = await api.get(`/api/incidents/${id}`);
-      return data.incident;
+      return data;
     },
     enabled: Boolean(id),
+  });
+}
+
+export function useGenerateSummary() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id) => {
+      const { data } = await api.post(`/api/incidents/${id}/summary`);
+      return data.aiSummary;
+    },
+    onSuccess: (_data, id) => {
+      qc.invalidateQueries({ queryKey: ['incident', id] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
   });
 }
 

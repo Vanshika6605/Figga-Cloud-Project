@@ -1,4 +1,6 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { generateSummary } from '../services/aiSummary.js';
+import { getRelatedSignals } from '../services/correlation.js';
 import {
   acknowledgeIncident,
   getIncidentById,
@@ -19,7 +21,8 @@ export const list = asyncHandler(async (req, res) => {
  */
 export const getOne = asyncHandler(async (req, res) => {
   const incident = await getIncidentById(req.params.id, req.user._id);
-  res.status(200).json({ incident });
+  const signals = await getRelatedSignals(incident);
+  res.status(200).json({ incident, signals });
 });
 
 /**
@@ -36,4 +39,12 @@ export const acknowledge = asyncHandler(async (req, res) => {
 export const resolve = asyncHandler(async (req, res) => {
   const incident = await resolveIncident(req.params.id, req.user._id);
   res.status(200).json({ incident });
+});
+
+/**
+ * Handles POST /api/incidents/:id/summary.
+ */
+export const summary = asyncHandler(async (req, res) => {
+  const aiSummary = await generateSummary(req.params.id, req.user._id);
+  res.status(200).json({ aiSummary });
 });

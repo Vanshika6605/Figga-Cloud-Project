@@ -26,6 +26,7 @@ const envSchema = z.object({
   ENABLE_WORKER: booleanFromEnv,
   LLM_PROVIDER: z.string().trim().optional(),
   LLM_API_KEY: z.string().trim().optional(),
+  LLM_MODEL: z.string().trim().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -1,10 +1,9 @@
 import { env } from '../config/env.js';
 import { isSafeUrl } from '../domain/urlGuard.js';
 import { CheckResult } from '../models/CheckResult.js';
-import { INCIDENT_RESOLVED_BY, INCIDENT_STATUSES } from '../models/enums.js';
-import { Incident } from '../models/Incident.js';
 import { Service } from '../models/Service.js';
 import { AppError } from '../utils/AppError.js';
+import { resolveActiveForService } from './incidentEngine.js';
 
 const MAX_SERVICES_PER_USER = 10;
 
@@ -81,6 +80,10 @@ export async function updateService(userId, serviceId, updates) {
     throw new AppError(404, 'SERVICE_NOT_FOUND', 'Service not found');
   }
 
+  if (updates.isActive === false) {
+    await resolveActiveForService(service._id, userId, new Date(), 'Service set inactive');
+  }
+
   return service;
 }
 
@@ -96,27 +99,9 @@ export async function deleteService(userId, serviceId) {
     throw new AppError(404, 'SERVICE_NOT_FOUND', 'Service not found');
   }
 
-  const now = new Date();
   await Promise.all([
     CheckResult.deleteMany({ serviceId: service._id }),
-    Incident.updateMany(
-      { ownerId: userId, serviceId: service._id, active: true },
-      {
-        $set: {
-          status: INCIDENT_STATUSES[2],
-          active: false,
-          resolvedAt: now,
-          resolvedBy: INCIDENT_RESOLVED_BY[1],
-        },
-        $push: {
-          timeline: {
-            at: now,
-            event: 'AUTO_RESOLVED',
-            note: 'Service deleted',
-          },
-        },
-      }
-    ),
+    resolveActiveForService(service._id, userId, new Date(), 'Service deleted'),
   ]);
 }
 

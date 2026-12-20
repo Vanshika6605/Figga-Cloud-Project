@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/auth.js';
 import serviceRoutes from './routes/services.js';
+import incidentRoutes from './routes/incidents.js';
 
 /**
  * Creates and configures the Express application without binding a port.
@@ -50,6 +51,7 @@ export function createApp() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/services', serviceRoutes);
+  app.use('/api/incidents', incidentRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

@@ -1,52 +1,55 @@
-/**
- * Pure state-transition rules for incidents and service health.
- */
-
-export const INCIDENT_STATUS = Object.freeze({
-  OPEN: 'open',
-  ACKNOWLEDGED: 'acknowledged',
-  RESOLVED: 'resolved',
-});
-
-export const INCIDENT_SEVERITY = Object.freeze({
-  LOW: 'low',
-  MEDIUM: 'medium',
-  HIGH: 'high',
-  CRITICAL: 'critical',
-});
-
-const ALLOWED_TRANSITIONS = {
-  [INCIDENT_STATUS.OPEN]: new Set([INCIDENT_STATUS.ACKNOWLEDGED, INCIDENT_STATUS.RESOLVED]),
-  [INCIDENT_STATUS.ACKNOWLEDGED]: new Set([INCIDENT_STATUS.RESOLVED]),
-  [INCIDENT_STATUS.RESOLVED]: new Set([INCIDENT_STATUS.OPEN]),
-};
-
-export function canTransitionIncident(fromStatus, toStatus) {
-  const allowed = ALLOWED_TRANSITIONS[fromStatus];
-  return Boolean(allowed && allowed.has(toStatus));
-}
+import { AppError } from '../utils/AppError.js';
 
 /**
- * Determines whether consecutive failing checks should open an incident.
+ * Pure incident state-transition logic. Does not mutate the input incident.
+ * @param {{ status: string }} incident - Current incident object.
+ * @param {'acknowledge'|'resolve'} action - Requested transition action.
+ * @param {Date} now - Timestamp passed in by caller.
+ * @param {'USER'|'AUTO'} [resolvedBy='USER'] - Actor resolving the incident.
+ * @returns {{
+ *   status: 'ACKNOWLEDGED'|'RESOLVED',
+ *   active: boolean,
+ *   acknowledgedAt?: Date,
+ *   resolvedAt?: Date,
+ *   resolvedBy?: 'USER'|'AUTO',
+ *   timelineEntry: { at: Date, event: string, note: string }
+ * }}
  */
-export function shouldOpenIncident(recentStates = [], { failureThreshold = 2 } = {}) {
-  if (recentStates.length < failureThreshold) return false;
-  const window = recentStates.slice(0, failureThreshold);
-  return window.every((s) => s === 'down');
-}
+export function applyTransition(incident, action, now, resolvedBy = 'USER') {
+  const { status } = incident;
 
-/**
- * Determines whether consecutive healthy checks should auto-resolve an open incident.
- */
-export function shouldResolveIncident(recentStates = [], { recoveryThreshold = 2 } = {}) {
-  if (recentStates.length < recoveryThreshold) return false;
-  const window = recentStates.slice(0, recoveryThreshold);
-  return window.every((s) => s === 'healthy');
-}
+  if (action === 'acknowledge') {
+    if (status !== 'OPEN') {
+      throw new AppError(409, 'INVALID_TRANSITION', `Cannot acknowledge incident in status ${status}`);
+    }
+    return {
+      status: 'ACKNOWLEDGED',
+      active: true,
+      acknowledgedAt: now,
+      timelineEntry: {
+        at: now,
+        event: 'ACKNOWLEDGED',
+        note: 'Incident acknowledged',
+      },
+    };
+  }
 
-export function deriveSeverity({ consecutiveFailures = 0, isCostAnomaly = false, environment = 'prod' }) {
-  if (environment === 'prod' && consecutiveFailures >= 3) return INCIDENT_SEVERITY.CRITICAL;
-  if (consecutiveFailures >= 2) return INCIDENT_SEVERITY.HIGH;
-  if (isCostAnomaly) return INCIDENT_SEVERITY.MEDIUM;
-  return INCIDENT_SEVERITY.LOW;
+  if (action === 'resolve') {
+    if (status !== 'OPEN' && status !== 'ACKNOWLEDGED') {
+      throw new AppError(409, 'INVALID_TRANSITION', `Cannot resolve incident in status ${status}`);
+    }
+    return {
+      status: 'RESOLVED',
+      active: false,
+      resolvedAt: now,
+      resolvedBy,
+      timelineEntry: {
+        at: now,
+        event: resolvedBy === 'AUTO' ? 'AUTO_RESOLVED' : 'RESOLVED',
+        note: resolvedBy === 'AUTO' ? 'Automatically resolved' : 'Resolved by user',
+      },
+    };
+  }
+
+  throw new AppError(409, 'INVALID_TRANSITION', `Unknown transition action: ${action}`);
 }

@@ -1,47 +1,28 @@
 /**
- * Pure statistical anomaly detection for latency and cost time-series.
+ * Pure statistical cost anomaly detection. No I/O, no Date.now().
  */
-
-export function mean(values) {
-  if (!values.length) return 0;
-  return values.reduce((acc, v) => acc + v, 0) / values.length;
-}
-
-export function stdDev(values) {
-  if (values.length < 2) return 0;
-  const avg = mean(values);
-  const variance = values.reduce((acc, v) => acc + (v - avg) ** 2, 0) / values.length;
-  return Math.sqrt(variance);
-}
 
 /**
- * Computes z-score of `value` against a baseline array of numbers.
+ * Detects whether `current` hourly cost is an anomaly against `history` (previous full hours in cents).
+ * @param {number[]} history - Previous full hourly cost buckets in integer cents.
+ * @param {number} current - Current hourly cost bucket in integer cents.
+ * @param {{ minSamples?: number, sigmas?: number, stdFloorRatio?: number }} [opts]
+ * @returns {{ isAnomaly: boolean, mean: number, std: number, threshold: number, ratio: number }}
  */
-export function zScore(value, baseline = []) {
-  if (baseline.length < 3) return 0;
-  const avg = mean(baseline);
-  const sd = stdDev(baseline);
-  if (sd === 0) return value > avg ? 3.0 : 0;
-  return Number(((value - avg) / sd).toFixed(2));
-}
+export function detectCostAnomaly(history, current, opts = {}) {
+  const { minSamples = 24, sigmas = 3, stdFloorRatio = 0.05 } = opts;
 
-/**
- * Detects whether a metric value is anomalous relative to baseline.
- */
-export function detectAnomaly(value, baseline = [], { zThreshold = 2.0, minRatio = 1.5 } = {}) {
-  if (!baseline.length) {
-    return { isAnomaly: false, z: 0, baselineMean: 0, ratio: 1 };
+  if (!history.length) {
+    return { isAnomaly: false, mean: 0, std: 0, threshold: 0, ratio: 0 };
   }
 
-  const avg = mean(baseline);
-  const z = zScore(value, baseline);
-  const ratio = avg > 0 ? Number((value / avg).toFixed(2)) : 1;
-  const isAnomaly = z >= zThreshold && ratio >= minRatio;
+  const mean = history.reduce((sum, val) => sum + val, 0) / history.length;
+  const variance = history.reduce((sum, val) => sum + (val - mean) ** 2, 0) / history.length;
+  const rawStd = Math.sqrt(variance);
+  const std = Math.max(rawStd, mean * stdFloorRatio);
+  const threshold = mean + sigmas * std;
+  const ratio = mean > 0 ? current / mean : 0;
+  const isAnomaly = history.length >= minSamples && current > threshold;
 
-  return {
-    isAnomaly,
-    z,
-    baselineMean: Number(avg.toFixed(2)),
-    ratio,
-  };
+  return { isAnomaly, mean, std, threshold, ratio };
 }

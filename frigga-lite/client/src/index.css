@@ -1,1 +1,8 @@
 @import "tailwindcss";
+
+@theme {
+  --color-status-up: #22c55e;
+  --color-status-degraded: #f59e0b;
+  --color-status-down: #ef4444;
+  --color-status-neutral: #64748b;
+}

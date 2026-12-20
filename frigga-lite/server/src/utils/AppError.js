@@ -1,5 +1,14 @@
+/**
+ * Operational application error with HTTP status, machine-readable code, and optional details.
+ */
 export class AppError extends Error {
-  constructor(message, statusCode = 500, code = 'INTERNAL_ERROR', details = null) {
+  /**
+   * @param {number} statusCode - HTTP status code.
+   * @param {string} code - Machine-readable error code.
+   * @param {string} message - Human-readable error message.
+   * @param {unknown} [details=null] - Optional structured error details.
+   */
+  constructor(statusCode, code, message, details = null) {
     super(message);
     this.name = 'AppError';
     this.statusCode = statusCode;

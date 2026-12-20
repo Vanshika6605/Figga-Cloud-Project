@@ -1,25 +1,46 @@
 import mongoose from 'mongoose';
-import bcrypt from 'bcryptjs';
 
+/**
+ * Mongoose schema for application users and their daily cloud budget settings.
+ */
 const userSchema = new mongoose.Schema(
   {
-    name: { type: String, required: true, trim: true, minlength: 2, maxlength: 80 },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    passwordHash: { type: String, required: true, select: false },
-    role: { type: String, enum: ['admin', 'member'], default: 'member' },
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+    },
+    passwordHash: {
+      type: String,
+      required: true,
+      select: false,
+    },
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    dailyBudgetCents: {
+      type: Number,
+      default: 12000,
+      min: 0,
+    },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.passwordHash;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-userSchema.methods.comparePassword = function comparePassword(plainText) {
-  return bcrypt.compare(plainText, this.passwordHash);
-};
-
-userSchema.set('toJSON', {
-  transform: (_doc, ret) => {
-    delete ret.passwordHash;
-    return ret;
-  },
-});
-
+/**
+ * User model representing an authenticated account owner.
+ */
 export const User = mongoose.model('User', userSchema);

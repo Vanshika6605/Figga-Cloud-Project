@@ -1,20 +1,52 @@
 import mongoose from 'mongoose';
+import { CLOUD_SERVICES } from './enums.js';
 
-const costLogSchema = new mongoose.Schema(
-  {
-    serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Service', required: true, index: true },
-    ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    computeUsd: { type: Number, required: true, min: 0 },
-    networkUsd: { type: Number, required: true, min: 0 },
-    storageUsd: { type: Number, required: true, min: 0 },
-    totalUsd: { type: Number, required: true, min: 0 },
-    isAnomaly: { type: Boolean, default: false },
-    zScore: { type: Number, default: 0 },
-    recordedAt: { type: Date, default: Date.now, index: true },
+/**
+ * Truncates a Date to the start of its UTC hour.
+ * @param {Date|string|number} value - Input date value.
+ * @returns {Date}
+ */
+function truncateToUtcHour(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  date.setUTCMinutes(0, 0, 0);
+  return date;
+}
+
+/**
+ * Mongoose schema for hourly simulated cloud cost buckets stored in integer cents.
+ */
+const costLogSchema = new mongoose.Schema({
+  ownerId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    required: true,
   },
-  { timestamps: false }
-);
+  serviceName: {
+    type: String,
+    enum: CLOUD_SERVICES,
+    required: true,
+  },
+  bucket: {
+    type: Date,
+    required: true,
+    set: truncateToUtcHour,
+  },
+  amountCents: {
+    type: Number,
+    required: true,
+    min: 0,
+    validate: {
+      validator: Number.isInteger,
+      message: 'amountCents must be an integer',
+    },
+  },
+});
 
-costLogSchema.index({ serviceId: 1, recordedAt: -1 });
+costLogSchema.index({ ownerId: 1, serviceName: 1, bucket: 1 }, { unique: true });
 
+/**
+ * CostLog model storing hourly spend per cloud service in integer cents.
+ */
 export const CostLog = mongoose.model('CostLog', costLogSchema);
+

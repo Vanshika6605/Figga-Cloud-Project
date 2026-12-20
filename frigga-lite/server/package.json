@@ -1,21 +1,23 @@
 {
   "name": "frigga-lite-server",
   "version": "1.0.0",
-  "description": "Frigga Lite backend API for service health checks, incident engine, cost simulation, and correlation",
+  "description": "Frigga-Lite mini cloud control plane API",
   "type": "module",
-  "main": "server.js",
+  "main": "src/server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
-    "seed": "node scripts/seed.js",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "lint": "eslint .",
+    "format": "prettier --write ."
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
+    "axios": "^1.7.9",
+    "bcrypt": "^5.1.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "express-mongo-sanitize": "^2.2.0",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
@@ -24,7 +26,12 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
-    "supertest": "^7.0.0",
-    "vitest": "^2.1.8"
+    "@eslint/js": "^9.18.0",
+    "eslint": "^9.18.0",
+    "globals": "^2.0.0",
+    "jest": "^29.7.0",
+    "mongodb-memory-server": "^10.1.4",
+    "prettier": "^3.4.2",
+    "supertest": "^7.0.0"
   }
 }

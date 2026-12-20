@@ -1,27 +1,47 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { AppError } from '../utils/AppError.js';
 import { User } from '../models/User.js';
+import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { logger } from '../utils/logger.js';
 
+const PUBLIC_AUTH_ERROR_MSG = 'Authentication required';
+
+/**
+ * Authenticates requests using an Authorization: Bearer <token> header and sets req.user.
+ * Logs the underlying failure reason while returning a uniform 401 UNAUTHORIZED error.
+ */
 export const requireAuth = asyncHandler(async (req, _res, next) => {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    logger.warn('Auth failed: missing or malformed Authorization header', { path: req.originalUrl });
+    throw new AppError(401, 'UNAUTHORIZED', PUBLIC_AUTH_ERROR_MSG);
+  }
 
+  const token = header.slice(7).trim();
   if (!token) {
-    throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
+    logger.warn('Auth failed: empty bearer token', { path: req.originalUrl });
+    throw new AppError(401, 'UNAUTHORIZED', PUBLIC_AUTH_ERROR_MSG);
   }
 
   let payload;
   try {
-    payload = jwt.verify(token, env.jwtSecret);
-  } catch {
-    throw new AppError('Invalid or expired token', 401, 'INVALID_TOKEN');
+    payload = jwt.verify(token, env.JWT_SECRET);
+  } catch (err) {
+    logger.warn('Auth failed: JWT verification error', {
+      path: req.originalUrl,
+      reason: err.message,
+    });
+    throw new AppError(401, 'UNAUTHORIZED', PUBLIC_AUTH_ERROR_MSG);
   }
 
   const user = await User.findById(payload.sub);
   if (!user) {
-    throw new AppError('User no longer exists', 401, 'UNAUTHORIZED');
+    logger.warn('Auth failed: user not found for token subject', {
+      path: req.originalUrl,
+      sub: payload.sub,
+    });
+    throw new AppError(401, 'UNAUTHORIZED', PUBLIC_AUTH_ERROR_MSG);
   }
 
   req.user = user;

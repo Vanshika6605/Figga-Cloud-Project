@@ -1,27 +1,56 @@
-const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
-const currentLevel = LEVELS[process.env.LOG_LEVEL || 'info'] ?? LEVELS.info;
+const LEVELS = { error: 0, warn: 1, info: 2 };
 
-function format(level, message, meta) {
+function resolveLevel() {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  if (nodeEnv === 'test') return LEVELS.error;
+  if (nodeEnv === 'production') return LEVELS.info;
+  return LEVELS.info;
+}
+
+function writeLine(stream, level, message, meta) {
   const entry = {
     ts: new Date().toISOString(),
     level,
     message,
     ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
   };
-  return JSON.stringify(entry);
+  stream.write(`${JSON.stringify(entry)}\n`);
 }
 
+/**
+ * Structured JSON logger with level driven by NODE_ENV.
+ */
 export const logger = {
-  error(message, meta) {
-    if (currentLevel >= LEVELS.error) console.error(format('error', message, meta));
-  },
-  warn(message, meta) {
-    if (currentLevel >= LEVELS.warn) console.warn(format('warn', message, meta));
-  },
+  /**
+   * Logs an informational message.
+   * @param {string} message
+   * @param {Record<string, unknown>} [meta]
+   */
   info(message, meta) {
-    if (currentLevel >= LEVELS.info) console.log(format('info', message, meta));
+    if (resolveLevel() >= LEVELS.info) {
+      writeLine(process.stdout, 'info', message, meta);
+    }
   },
-  debug(message, meta) {
-    if (currentLevel >= LEVELS.debug) console.log(format('debug', message, meta));
+
+  /**
+   * Logs a warning message.
+   * @param {string} message
+   * @param {Record<string, unknown>} [meta]
+   */
+  warn(message, meta) {
+    if (resolveLevel() >= LEVELS.warn) {
+      writeLine(process.stderr, 'warn', message, meta);
+    }
+  },
+
+  /**
+   * Logs an error message.
+   * @param {string} message
+   * @param {Record<string, unknown>} [meta]
+   */
+  error(message, meta) {
+    if (resolveLevel() >= LEVELS.error) {
+      writeLine(process.stderr, 'error', message, meta);
+    }
   },
 };

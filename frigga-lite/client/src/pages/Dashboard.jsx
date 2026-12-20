@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { X } from 'lucide-react';
 import {
   useAcknowledgeIncident,
@@ -6,18 +7,25 @@ import {
   useDashboard,
   useDeleteService,
   useResolveIncident,
+  useSimulateCostSpike,
   useSimulateOutage,
   useUpdateService,
 } from '../api/hooks.js';
+import { CostChart } from '../components/CostChart.jsx';
 import { Header } from '../components/Header.jsx';
+import { IncidentDrawer } from '../components/IncidentDrawer.jsx';
 import { IncidentFeed } from '../components/IncidentFeed.jsx';
 import { KpiCards } from '../components/KpiCards.jsx';
+import { LatencyChart } from '../components/LatencyChart.jsx';
 import { ServiceGrid } from '../components/ServiceGrid.jsx';
 import { ServiceModal } from '../components/ServiceModal.jsx';
 import { useToast } from '../components/Toast.jsx';
 
 export function Dashboard() {
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedIncidentId = searchParams.get('incident');
+
   const { data, isLoading, isError, error, refetch } = useDashboard();
 
   const createService = useCreateService();
@@ -26,6 +34,7 @@ export function Dashboard() {
   const simulateOutage = useSimulateOutage();
   const acknowledgeIncident = useAcknowledgeIncident();
   const resolveIncident = useResolveIncident();
+  const simulateCostSpike = useSimulateCostSpike();
 
   const [bannerVisible, setBannerVisible] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -33,6 +42,18 @@ export function Dashboard() {
   const [modalServerError, setModalServerError] = useState(null);
   const [pendingOutageId, setPendingOutageId] = useState(null);
   const [pendingIncidentId, setPendingIncidentId] = useState(null);
+
+  const openIncidentDrawer = (id) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('incident', id);
+    setSearchParams(next);
+  };
+
+  const closeIncidentDrawer = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('incident');
+    setSearchParams(next);
+  };
 
   const openAddModal = () => {
     setEditingService(null);
@@ -116,6 +137,18 @@ export function Dashboard() {
     }
   };
 
+  const handleSimulateCostSpike = async (serviceName, multiplier) => {
+    try {
+      const result = await simulateCostSpike.mutateAsync({ serviceName, multiplier });
+      const msg = result.overBudget
+        ? `${serviceName} spike simulated — daily budget exceeded!`
+        : `${serviceName} cost spike (x${multiplier}) simulated`;
+      showToast(msg, result.overBudget ? 'error' : 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to simulate cost spike', 'error');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <Header />
@@ -162,20 +195,30 @@ export function Dashboard() {
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <IncidentFeed
-            onSelect={(id) => showToast(`Selected incident ${id}`)}
+            onSelect={openIncidentDrawer}
             onAcknowledge={handleAcknowledge}
             onResolve={handleResolve}
             pendingId={pendingIncidentId}
           />
 
-          <section
-            aria-label="Charts placeholder"
-            className="flex min-h-[260px] items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center text-sm text-slate-400"
-          >
-            Latency and Cloud Cost charts will appear here.
-          </section>
+          <div className="space-y-6">
+            <LatencyChart series={data?.latencySeries} services={data?.services} />
+            <CostChart
+              costSeries={data?.costSeries}
+              budgetCents={data?.kpis?.dailyBudgetCents}
+              onSimulateSpike={handleSimulateCostSpike}
+            />
+          </div>
         </div>
       </main>
+
+      <IncidentDrawer
+        incidentId={selectedIncidentId}
+        onClose={closeIncidentDrawer}
+        onAcknowledge={handleAcknowledge}
+        onResolve={handleResolve}
+        pendingId={pendingIncidentId}
+      />
 
       <ServiceModal
         isOpen={modalOpen}

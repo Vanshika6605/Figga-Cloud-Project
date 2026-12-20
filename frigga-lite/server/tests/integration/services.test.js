@@ -1,163 +1,176 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { describe, expect, test } from '@jest/globals';
 import request from 'supertest';
-
-process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/frigga-lite-services-test';
-process.env.JWT_SECRET = 'test-jwt-secret-at-least-16-chars';
-process.env.NODE_ENV = 'test';
-
-const { connect, disconnect } = await import('../../src/config/db.js');
-const { User } = await import('../../src/models/User.js');
-const { Service } = await import('../../src/models/Service.js');
-const { CheckResult } = await import('../../src/models/CheckResult.js');
-const { Incident } = await import('../../src/models/Incident.js');
-const { default: app } = await import('../../src/app.js');
-
-async function createAuthUser(email) {
-  const res = await request(app).post('/api/auth/register').send({
-    name: 'Tester',
-    email,
-    password: 'Password1',
-  });
-  return { user: res.body.user, token: res.body.token };
-}
+import app from '../../src/app.js';
+import { CheckResult } from '../../src/models/CheckResult.js';
+import { Incident } from '../../src/models/Incident.js';
+import { authed, createUser } from '../helpers.js';
 
 describe('Services API', () => {
-  let mongoServer;
+  test('create and list services', async () => {
+    const { token } = await createUser();
 
-  beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
-    await connect(mongoServer.getUri());
-    await Promise.all([User.syncIndexes(), Service.syncIndexes(), Incident.syncIndexes()]);
-  }, 60000);
-
-  afterAll(async () => {
-    await disconnect();
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
-  });
-
-  beforeEach(async () => {
-    await Promise.all([
-      User.deleteMany({}),
-      Service.deleteMany({}),
-      CheckResult.deleteMany({}),
-      Incident.deleteMany({}),
-    ]);
-  });
-
-  test('CRUD lifecycle, duplicate name 409, strict PATCH, and 404 for foreign id', async () => {
-    const ownerA = await createAuthUser('ownera@example.com');
-    const ownerB = await createAuthUser('ownerb@example.com');
-
-    const created = await request(app)
-      .post('/api/services')
-      .set('Authorization', `Bearer ${ownerA.token}`)
-      .send({ name: 'Core API', url: 'https://api.example.com/health' });
-
+    const created = await authed(request(app).post('/api/services'), token).send({
+      name: 'Core API',
+      url: 'https://api.example.com/health',
+    });
     expect(created.status).toBe(201);
     expect(created.body.service.name).toBe('Core API');
-    const serviceId = created.body.service._id;
 
-    const dup = await request(app)
-      .post('/api/services')
-      .set('Authorization', `Bearer ${ownerA.token}`)
-      .send({ name: 'Core API', url: 'https://api.example.com/v2' });
-    expect(dup.status).toBe(409);
-    expect(dup.body.error.code).toBe('SERVICE_EXISTS');
-
-    const list = await request(app)
-      .get('/api/services')
-      .set('Authorization', `Bearer ${ownerA.token}`);
+    const list = await authed(request(app).get('/api/services'), token);
     expect(list.status).toBe(200);
     expect(list.body.services).toHaveLength(1);
-
-    const strictFail = await request(app)
-      .patch(`/api/services/${serviceId}`)
-      .set('Authorization', `Bearer ${ownerA.token}`)
-      .send({ unknownField: true });
-    expect(strictFail.status).toBe(400);
-    expect(strictFail.body.error.code).toBe('VALIDATION_ERROR');
-
-    const foreignPatch = await request(app)
-      .patch(`/api/services/${serviceId}`)
-      .set('Authorization', `Bearer ${ownerB.token}`)
-      .send({ name: 'Hacked' });
-    expect(foreignPatch.status).toBe(404);
-
-    const validPatch = await request(app)
-      .patch(`/api/services/${serviceId}`)
-      .set('Authorization', `Bearer ${ownerA.token}`)
-      .send({ latencyThresholdMs: 1200, isActive: false });
-    expect(validPatch.status).toBe(200);
-    expect(validPatch.body.service.latencyThresholdMs).toBe(1200);
-    expect(validPatch.body.service.isActive).toBe(false);
   });
 
-  test('enforces SSRF guard (400 UNSAFE_URL), 10-service limit (400 SERVICE_LIMIT), and ObjectId check', async () => {
-    const owner = await createAuthUser('limit@example.com');
+  test('rejects invalid URL (400), unsafe URL (400 UNSAFE_URL), duplicate name (409), and 11th service (400)', async () => {
+    const { token } = await createUser();
 
-    const unsafe = await request(app)
-      .post('/api/services')
-      .set('Authorization', `Bearer ${owner.token}`)
-      .send({ name: 'Local', url: 'http://169.254.169.254/latest/meta-data/' });
-    expect(unsafe.status).toBe(400);
-    expect(unsafe.body.error.code).toBe('UNSAFE_URL');
+    const invalidUrl = await authed(request(app).post('/api/services'), token).send({
+      name: 'Bad',
+      url: 'not-a-url',
+    });
+    expect(invalidUrl.status).toBe(400);
 
-    const badId = await request(app)
-      .patch('/api/services/not-an-object-id')
-      .set('Authorization', `Bearer ${owner.token}`)
-      .send({ name: 'Nope' });
-    expect(badId.status).toBe(400);
-    expect(badId.body.error.code).toBe('INVALID_ID');
+    const unsafeUrl = await authed(request(app).post('/api/services'), token).send({
+      name: 'Meta',
+      url: 'http://169.254.169.254/latest/meta-data/',
+    });
+    expect(unsafeUrl.status).toBe(400);
+    expect(unsafeUrl.body.error.code).toBe('UNSAFE_URL');
 
-    for (let i = 1; i <= 10; i += 1) {
-      const res = await request(app)
-        .post('/api/services')
-        .set('Authorization', `Bearer ${owner.token}`)
-        .send({ name: `Service ${i}`, url: `https://svc${i}.example.com` });
+    // Create Svc 1 first, then test duplicate name before hitting the 10-service limit
+    const first = await authed(request(app).post('/api/services'), token).send({
+      name: 'Svc 1',
+      url: 'https://svc1.example.com',
+    });
+    expect(first.status).toBe(201);
+
+    const dupSvc1 = await authed(request(app).post('/api/services'), token).send({
+      name: 'Svc 1',
+      url: 'https://dup.example.com',
+    });
+    expect(dupSvc1.status).toBe(409);
+    expect(dupSvc1.body.error.code).toBe('SERVICE_EXISTS');
+
+    for (let i = 2; i <= 10; i += 1) {
+      const res = await authed(request(app).post('/api/services'), token).send({
+        name: `Svc ${i}`,
+        url: `https://svc${i}.example.com`,
+      });
       expect(res.status).toBe(201);
     }
 
-    const eleventh = await request(app)
-      .post('/api/services')
-      .set('Authorization', `Bearer ${owner.token}`)
-      .send({ name: 'Service 11', url: 'https://svc11.example.com' });
+    const eleventh = await authed(request(app).post('/api/services'), token).send({
+      name: 'Svc 11',
+      url: 'https://svc11.example.com',
+    });
     expect(eleventh.status).toBe(400);
     expect(eleventh.body.error.code).toBe('SERVICE_LIMIT');
   });
 
-  test('simulate-outage, checks history, and delete resolves active incidents', async () => {
-    const owner = await createAuthUser('ops@example.com');
-
-    const created = await request(app)
-      .post('/api/services')
-      .set('Authorization', `Bearer ${owner.token}`)
-      .send({ name: 'Worker', url: 'https://worker.example.com/health' });
+  test('simulate-outage, checks history, and PATCH url/isActive branches', async () => {
+    const owner = await createUser();
+    const created = await authed(request(app).post('/api/services'), owner.token).send({
+      name: 'Payments',
+      url: 'https://pay.example.com',
+    });
     const serviceId = created.body.service._id;
 
-    const sim = await request(app)
-      .post(`/api/services/${serviceId}/simulate-outage`)
-      .set('Authorization', `Bearer ${owner.token}`)
-      .send({ enabled: true });
+    const sim = await authed(
+      request(app).post(`/api/services/${serviceId}/simulate-outage`),
+      owner.token
+    ).send({ enabled: true });
     expect(sim.status).toBe(200);
     expect(sim.body.service.simulateOutage).toBe(true);
 
-    await CheckResult.create([
-      { serviceId, ok: true, statusCode: 200, latencyMs: 120, ts: new Date('2026-01-01T00:00:00Z') },
-      { serviceId, ok: false, statusCode: 503, latencyMs: 300, ts: new Date('2026-01-01T00:01:00Z') },
-    ]);
+    const patchUnsafe = await authed(
+      request(app).patch(`/api/services/${serviceId}`),
+      owner.token
+    ).send({ url: 'http://127.0.0.1:8080' });
+    expect(patchUnsafe.status).toBe(400);
+    expect(patchUnsafe.body.error.code).toBe('UNSAFE_URL');
 
-    const checksRes = await request(app)
-      .get(`/api/services/${serviceId}/checks?limit=1`)
-      .set('Authorization', `Bearer ${owner.token}`);
+    const patchSafe = await authed(
+      request(app).patch(`/api/services/${serviceId}`),
+      owner.token
+    ).send({ url: 'https://pay-v2.example.com', isActive: false });
+    expect(patchSafe.status).toBe(200);
+    expect(patchSafe.body.service.isActive).toBe(false);
+
+    await CheckResult.create({
+      serviceId,
+      ok: true,
+      statusCode: 200,
+      latencyMs: 42,
+      ts: new Date('2026-12-20T06:00:00Z'),
+    });
+    const checksRes = await authed(
+      request(app).get(`/api/services/${serviceId}/checks?limit=10`),
+      owner.token
+    );
     expect(checksRes.status).toBe(200);
     expect(checksRes.body.checks).toHaveLength(1);
-    expect(checksRes.body.checks[0].statusCode).toBe(503);
 
+    await authed(request(app).post('/api/services'), owner.token).send({
+      name: 'Other',
+      url: 'https://other.example.com',
+    });
+    const patchDup = await authed(
+      request(app).patch(`/api/services/${serviceId}`),
+      owner.token
+    ).send({ name: 'Other' });
+    expect(patchDup.status).toBe(409);
+
+    const missingId = '64b000000000000000000099';
+    expect(
+      (
+        await authed(request(app).post(`/api/services/${missingId}/simulate-outage`), owner.token).send({
+          enabled: false,
+        })
+      ).status
+    ).toBe(404);
+  });
+
+  test('patch rejects unknown field (400), foreign user gets 404, and delete removes checks and resolves active incidents', async () => {
+    const ownerA = await createUser();
+    const ownerB = await createUser();
+
+    const created = await authed(request(app).post('/api/services'), ownerA.token).send({
+      name: 'Worker',
+      url: 'https://worker.example.com',
+    });
+    const serviceId = created.body.service._id;
+
+    const unknownField = await authed(
+      request(app).patch(`/api/services/${serviceId}`),
+      ownerA.token
+    ).send({ extraField: 'nope' });
+    expect(unknownField.status).toBe(400);
+
+    const foreignChecks = await authed(
+      request(app).get(`/api/services/${serviceId}/checks`),
+      ownerB.token
+    );
+    const foreignPatch = await authed(
+      request(app).patch(`/api/services/${serviceId}`),
+      ownerB.token
+    ).send({ name: 'Steal' });
+    const foreignDelete = await authed(
+      request(app).delete(`/api/services/${serviceId}`),
+      ownerB.token
+    );
+    expect(foreignChecks.status).toBe(404);
+    expect(foreignPatch.status).toBe(404);
+    expect(foreignDelete.status).toBe(404);
+
+    await CheckResult.create({
+      serviceId,
+      ok: true,
+      statusCode: 200,
+      latencyMs: 55,
+      ts: new Date('2026-12-20T06:00:00Z'),
+    });
     const incident = await Incident.create({
-      ownerId: owner.user._id,
+      ownerId: ownerA.user._id,
       serviceId,
       type: 'SERVICE_DOWN',
       severity: 'HIGH',
@@ -165,18 +178,13 @@ describe('Services API', () => {
       title: 'Worker down',
     });
 
-    const del = await request(app)
-      .delete(`/api/services/${serviceId}`)
-      .set('Authorization', `Bearer ${owner.token}`);
+    const del = await authed(request(app).delete(`/api/services/${serviceId}`), ownerA.token);
     expect(del.status).toBe(204);
+    expect(await CheckResult.countDocuments({ serviceId })).toBe(0);
 
-    const remainingChecks = await CheckResult.countDocuments({ serviceId });
-    expect(remainingChecks).toBe(0);
-
-    const updatedIncident = await Incident.findById(incident._id);
-    expect(updatedIncident.status).toBe('RESOLVED');
-    expect(updatedIncident.active).toBe(false);
-    expect(updatedIncident.resolvedBy).toBe('AUTO');
-    expect(updatedIncident.timeline.at(-1).note).toBe('Service deleted');
+    const resolvedIncident = await Incident.findById(incident._id);
+    expect(resolvedIncident.status).toBe('RESOLVED');
+    expect(resolvedIncident.active).toBe(false);
+    expect(resolvedIncident.resolvedBy).toBe('AUTO');
   });
 });

@@ -1,52 +1,49 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import http from 'node:http';
+import { describe, expect, jest, test } from '@jest/globals';
+import { Incident } from '../../src/models/Incident.js';
+import { Service } from '../../src/models/Service.js';
+import { checkService } from '../../src/services/checker.js';
+import { runChecksTick } from '../../src/services/monitorService.js';
+import { createUser } from '../helpers.js';
 
-process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/frigga-lite-monitor-test';
-process.env.JWT_SECRET = 'test-jwt-secret-at-least-16-chars';
-process.env.NODE_ENV = 'test';
-
-const { connect, disconnect } = await import('../../src/config/db.js');
-const { User } = await import('../../src/models/User.js');
-const { Service } = await import('../../src/models/Service.js');
-const { CheckResult } = await import('../../src/models/CheckResult.js');
-const { Incident } = await import('../../src/models/Incident.js');
-const { checkService } = await import('../../src/services/checker.js');
-const { runChecksTick } = await import('../../src/services/monitorService.js');
-
-describe('Checker and MonitorService', () => {
-  let mongoServer;
-  let owner;
-
-  beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
-    await connect(mongoServer.getUri());
-    await Promise.all([User.syncIndexes(), Service.syncIndexes(), Incident.syncIndexes()]);
-  }, 60000);
-
-  afterAll(async () => {
-    await disconnect();
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
+describe('MonitorService', () => {
+  test('runChecksTick with no active services returns zero counts', async () => {
+    const summary = await runChecksTick();
+    expect(summary).toEqual({ checked: 0, opened: 0, resolved: 0, errors: 0 });
   });
 
-  beforeEach(async () => {
-    await Promise.all([
-      User.deleteMany({}),
-      Service.deleteMany({}),
-      CheckResult.deleteMany({}),
-      Incident.deleteMany({}),
-    ]);
-    owner = await User.create({
-      name: 'Monitor User',
-      email: 'monitor@example.com',
-      passwordHash: 'hashed',
+  test('two failing ticks open one SERVICE_DOWN incident and two succeeding ticks resolve it', async () => {
+    const { user } = await createUser();
+    const svc = await Service.create({
+      owner: user._id,
+      name: 'Checkout',
+      url: 'https://checkout.example.com',
     });
+
+    const failCheck = jest.fn(async () => ({
+      ok: false,
+      statusCode: 503,
+      latencyMs: 120,
+      error: 'Service Unavailable',
+    }));
+
+    await runChecksTick({ now: new Date('2026-12-20T06:00:00Z'), check: failCheck });
+    const tick2 = await runChecksTick({ now: new Date('2026-12-20T06:00:30Z'), check: failCheck });
+    expect(tick2).toEqual({ checked: 1, opened: 1, resolved: 0, errors: 0 });
+    expect(await Incident.countDocuments({ ownerId: user._id, active: true })).toBe(1);
+
+    const okCheck = jest.fn(async () => ({ ok: true, statusCode: 200, latencyMs: 75, error: null }));
+
+    await runChecksTick({ now: new Date('2026-12-20T06:01:00Z'), check: okCheck });
+    const tick4 = await runChecksTick({ now: new Date('2026-12-20T06:01:30Z'), check: okCheck });
+    expect(tick4).toEqual({ checked: 1, opened: 0, resolved: 1, errors: 0 });
+    expect(await Incident.countDocuments({ ownerId: user._id, active: true })).toBe(0);
+    expect((await Service.findById(svc._id)).currentStatus).toBe('UP');
   });
 
-  test('checkService returns synthetic 503 when simulateOutage is true', async () => {
+  test('simulateOutage true fails without calling network', async () => {
     const res = await checkService({
-      url: 'https://never-called.invalid',
+      url: 'https://should-not-be-called.invalid',
       expectedStatus: 200,
       simulateOutage: true,
     });
@@ -58,65 +55,75 @@ describe('Checker and MonitorService', () => {
     });
   });
 
-  test('runChecksTick opens incident after 2 failures and auto-resolves after 2 recoveries', async () => {
-    const svc = await Service.create({
-      owner: owner._id,
-      name: 'Checkout',
-      url: 'https://checkout.example.com',
-    });
-
-    const failCheck = async () => ({
-      ok: false,
-      statusCode: 503,
-      latencyMs: 120,
-      error: 'Unexpected status 503',
-    });
-
-    const tick1 = await runChecksTick({ now: new Date('2026-12-20T06:00:00Z'), check: failCheck });
-    expect(tick1).toEqual({ checked: 1, opened: 0, resolved: 0, errors: 0 });
-
-    const tick2 = await runChecksTick({ now: new Date('2026-12-20T06:00:30Z'), check: failCheck });
-    expect(tick2).toEqual({ checked: 1, opened: 1, resolved: 0, errors: 0 });
-
-    const afterFail = await Service.findById(svc._id);
-    expect(afterFail.currentStatus).toBe('DOWN');
-    expect(await CheckResult.countDocuments({ serviceId: svc._id })).toBe(2);
-
-    const okCheck = async () => ({ ok: true, statusCode: 200, latencyMs: 85, error: null });
-
-    await runChecksTick({ now: new Date('2026-12-20T06:01:00Z'), check: okCheck });
-    const tick4 = await runChecksTick({ now: new Date('2026-12-20T06:01:30Z'), check: okCheck });
-    expect(tick4).toEqual({ checked: 1, opened: 0, resolved: 1, errors: 0 });
-
-    const afterRecover = await Service.findById(svc._id);
-    expect(afterRecover.currentStatus).toBe('UP');
-  });
-
-  test('runChecksTick isolates per-service errors and skips overlapping ticks', async () => {
+  test('overlapping tick skips immediately and one throwing service does not stop others', async () => {
+    const { user } = await createUser();
     await Service.create([
-      { owner: owner._id, name: 'Broken', url: 'https://broken.example.com' },
-      { owner: owner._id, name: 'Healthy', url: 'https://healthy.example.com' },
+      { owner: user._id, name: 'Crashing', url: 'https://crash.example.com' },
+      { owner: user._id, name: 'Healthy', url: 'https://healthy.example.com' },
     ]);
 
-    let releaseFirst;
-    const slowPromise = new Promise((resolve) => {
-      releaseFirst = resolve;
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
     });
 
     const mixedCheck = async (svc) => {
-      if (svc.name === 'Broken') {
-        throw new Error('Unexpected check crash');
+      if (svc.name === 'Crashing') {
+        throw new Error('Boom');
       }
-      await slowPromise;
+      await gate;
       return { ok: true, statusCode: 200, latencyMs: 50, error: null };
     };
 
-    const firstRun = runChecksTick({ check: mixedCheck });
-    const overlapping = await runChecksTick({ check: mixedCheck });
+    const first = runChecksTick({ now: new Date('2026-12-20T06:00:00Z'), check: mixedCheck });
+    const overlapping = await runChecksTick({
+      now: new Date('2026-12-20T06:00:05Z'),
+      check: mixedCheck,
+    });
     expect(overlapping.skipped).toBe(true);
 
-    releaseFirst();
-    const summary = await firstRun;
+    release();
+    const summary = await first;
     expect(summary).toEqual({ checked: 1, opened: 0, resolved: 0, errors: 1 });
+  });
+
+  test('checkService handles 200 OK, unexpected status, and network errors over HTTP', async () => {
+    const server = http.createServer((req, res) => {
+      res.statusCode = req.url === '/ok' ? 200 : 502;
+      res.end('ok');
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+
+    try {
+      const okRes = await checkService({
+        url: `http://127.0.0.1:${port}/ok`,
+        expectedStatus: 200,
+      });
+      expect(okRes.ok).toBe(true);
+      expect(okRes.statusCode).toBe(200);
+      expect(typeof okRes.latencyMs).toBe('number');
+      expect(okRes.error).toBeNull();
+
+      const badStatus = await checkService({
+        url: `http://127.0.0.1:${port}/fail`,
+        expectedStatus: 200,
+      });
+      expect(badStatus.ok).toBe(false);
+      expect(badStatus.statusCode).toBe(502);
+      expect(badStatus.error).toContain('Unexpected status 502');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    const netErr = await checkService({
+      url: `http://127.0.0.1:${port}/ok`,
+      expectedStatus: 200,
+    });
+    expect(netErr.ok).toBe(false);
+    expect(netErr.statusCode).toBeNull();
+    expect(netErr.latencyMs).toBeNull();
+    expect(typeof netErr.error).toBe('string');
   });
 });

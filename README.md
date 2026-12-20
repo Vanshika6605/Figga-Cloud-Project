@@ -105,22 +105,50 @@ The client runs on `http://localhost:5173` and proxies `/api` requests to `http:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `MONGODB_URI` | *(required)* | MongoDB connection string |
+| `JWT_SECRET` | *(required, min 16 chars)* | Secret key for signing JWTs |
 | `PORT` | `5000` | HTTP server port |
 | `NODE_ENV` | `development` | Runtime environment |
-| `MONGO_URI` | `mongodb://127.0.0.1:27017/frigga-lite` | MongoDB connection string |
-| `JWT_SECRET` | — | Secret key for signing JWTs |
-| `JWT_EXPIRES_IN` | `7d` | JWT expiration window |
+| `JWT_EXPIRES_IN` | `1d` | JWT expiration window |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | Allowed CORS origin |
-| `CHECK_INTERVAL_CRON` | `*/1 * * * *` | Cron schedule for service health checks |
-| `COST_INTERVAL_CRON` | `*/5 * * * *` | Cron schedule for cost simulation |
-| `GEMINI_API_KEY` | *(optional)* | Enables LLM-generated incident summaries |
+| `ENABLE_WORKER` | `true` | Enables background health-check and cost cron jobs |
+| `LLM_PROVIDER` | *(optional, default `groq`)* | LLM provider (`groq` or `gemini`) |
+| `LLM_API_KEY` | *(optional)* | Provider API key (falls back to template without it) |
+| `LLM_MODEL` | *(optional)* | Model override (e.g. `llama-3.1-8b-instant`) |
 
 ### Demo Credentials
 
 Running `npm run seed` creates a pre-populated account with sample services, check history, cost logs, and an open incident:
 
-- **Email**: `demo@frigga.dev`
-- **Password**: `password123`
+- **Email**: `demo@frigga-lite.dev`
+- **Password**: `Demo1234!`
+
+## Deployment (Render + Vercel + MongoDB Atlas)
+
+### Environment Variables by Platform
+
+| App | Platform | Variable | Value / Notes |
+| --- | --- | --- | --- |
+| Server | Render | `MONGODB_URI` | MongoDB Atlas connection string |
+| Server | Render | `JWT_SECRET` | Random string (minimum 16 characters) |
+| Server | Render | `JWT_EXPIRES_IN` | `1d` |
+| Server | Render | `NODE_ENV` | `production` |
+| Server | Render | `PORT` | `5000` (or platform-assigned) |
+| Server | Render | `CLIENT_ORIGIN` | Exact Vercel frontend URL (no trailing slash) |
+| Server | Render | `ENABLE_WORKER` | `true` |
+| Server | Render | `LLM_PROVIDER` | `groq` or `gemini` (optional) |
+| Server | Render | `LLM_API_KEY` | Provider API key (optional; template fallback works without it) |
+| Server | Render | `LLM_MODEL` | e.g. `llama-3.1-8b-instant` (optional) |
+| Client | Vercel | `VITE_API_URL` | Deployed Render backend URL (no trailing slash) |
+
+### Deployment Order
+
+1. **MongoDB Atlas**: Create a cluster and database user, and allow network access (`0.0.0.0/0` for Render's dynamic IPs).
+2. **Render (Backend)**: Create a Web Service with root directory `frigga-lite/server`, build command `npm install`, start command `npm start` (`node src/server.js`), and set the Server environment variables above.
+3. **Seed Demo Data**: Run `npm run seed` once against the Atlas `MONGODB_URI` (and optionally set `SEED_API_URL` to your Render URL).
+4. **Vercel (Frontend)**: Import the repo with root directory `frigga-lite/client`, set `VITE_API_URL` to the Render URL, and deploy (`vercel.json` rewrites non-file routes to `/index.html` for React Router).
+5. **Update CORS**: Set `CLIENT_ORIGIN` on Render to the deployed Vercel URL and redeploy.
+6. **Keep-Alive**: Render free-tier web services sleep when idle (which pauses `node-cron`); configure an external pinger on `GET /health` every 5 minutes if using a free tier.
 
 ## Testing & Build
 

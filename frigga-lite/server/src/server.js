@@ -17,7 +17,12 @@ export async function start() {
     stopScheduler = startScheduler();
   }
   server = app.listen(env.PORT, () => {
-    logger.info('Server listening', { port: env.PORT, env: env.NODE_ENV });
+    logger.info('Server listening', {
+      port: env.PORT,
+      env: env.NODE_ENV,
+      allowedOrigin: env.CLIENT_ORIGIN,
+      workerEnabled: env.ENABLE_WORKER,
+    });
   });
   return server;
 }

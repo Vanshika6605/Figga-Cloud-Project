@@ -1,170 +1,310 @@
 # Frigga-Lite
 
-A unified control plane for **service health monitoring**, **incident management**, and **cloud cost telemetry**.
+A one-page MERN control plane that unifies HTTP service health monitoring, deduplicated incident management, and simulated cloud cost tracking with budget and anomaly alerts.
 
-## Overview
+- **Live App**: https://frigga-lite.vercel.app
+- **API Health Check**: https://figga-cloud-project.onrender.com/health *(free-tier Render instance may take ~30 seconds to wake on the first request)*
+- **Demo GIF**: `TODO` — record and add `frigga-lite/docs/demo.gif`
+- **Repository**: https://github.com/Vanshika6605/Figga-Cloud-Project
 
-Modern teams often split uptime checks, incident timelines, and cloud spend across separate tools—making it hard to see when a latency spike or outage coincides with a sudden cost surge. **Frigga-Lite** brings these three signals into a single dashboard with automated health probing, stateful incident lifecycle management, statistical cost anomaly detection, and correlated root-cause summaries.
+> **Demo Login**  
+> Email: `demo@frigga-lite.dev` | Password: `Demo1234!`  
+> *(Use the "Use demo account" button on the login screen after seeding.)*
 
-## Features
+---
 
-- **Automated Health Checker**: Periodic `node-cron` probes with configurable expected HTTP status codes and latency thresholds (`healthy`, `degraded`, `down`).
-- **Incident Engine**: Opens incidents after consecutive failures (2-failure rule), prevents duplicate active incidents, supports `open → acknowledged → resolved` transitions, and auto-resolves on recovery.
-- **Cloud Cost Simulation & Anomaly Detection**: Tracks compute, network, and storage spend per service and flags statistical spikes using z-score anomaly detection.
-- **Signal Correlation & AI Summary**: Correlates active incidents with recent cost spikes and latency anomalies, generating a concise root-cause summary (uses `GEMINI_API_KEY` when configured, with a deterministic offline fallback).
-- **Interactive Dashboard**: React + Tailwind CSS console with KPI cards, service health grid, live latency and cost charts, and an incident detail drawer.
-- **Security & Validation**: JWT authentication, `bcryptjs` password hashing, Zod request validation, Helmet headers, CORS, and rate limiting.
+## 1. Project name and description
 
-## Tech Stack
+**Frigga-Lite** is a single-page cloud reliability and FinOps control plane built with MongoDB, Express.js, React 18, and Node.js. In many small engineering setups, uptime checks, incident timelines, and cloud spend live in separate tools, making it difficult to tell during an outage whether a latency spike or downtime coincided with a sudden cost surge. Frigga-Lite is built for on-call engineers and small product teams who want to monitor HTTP endpoints, manage incident lifecycles, and correlate reliability events with spend in one place. All cloud cost figures in this project are **simulated** on a 5-minute schedule and stored in integer cents rather than pulled from a live cloud billing provider.
 
-| Layer | Technologies |
+---
+
+## 2. Features and functionality
+
+The primary user workflow is: sign in, register or toggle **Simulate Outage** on an HTTP service, watch the 30-second worker open and auto-resolve a deduplicated incident, and inspect correlated signals, charts, and an AI or template summary in the incident drawer.
+
+### Service monitoring
+- User-scoped CRUD for up to 10 HTTP/HTTPS services per account (`GET/POST /api/services`, `PATCH/DELETE /api/services/:id`).
+- SSRF guard (`isSafeUrl`) blocking `localhost`, `127.0.0.1`, `0.0.0.0`, `::1`, and private IPv4 ranges outside `development`.
+- Background `node-cron` checker every 30 seconds (`*/30 * * * * *`) with an in-process overlap guard, batches of 20 via `Promise.allSettled`, 5-second Axios timeout, and a 7-day TTL on `CheckResult` history.
+- Per-service **Simulate Outage** toggle returning a synthetic `503` without network I/O.
+
+### Incident engine
+- Pure `evaluateCheck` state machine: opens `SERVICE_DOWN` (`HIGH` at 2 failures, `CRITICAL` at 6), opens `HIGH_LATENCY` (`MEDIUM` at 3 slow checks), and auto-resolves on 2 consecutive healthy/fast checks.
+- Database-enforced deduplication using a partial unique index `{ ownerId: 1, dedupKey: 1 }` (`active: true`) and severity escalation on active duplicates.
+- Optimistic status transitions (`OPEN -> ACKNOWLEDGED -> RESOLVED`) with timeline audit entries and automatic resolution when a service is deleted or paused (`isActive: false`).
+
+### Cost tracking
+- 5-minute `node-cron` cost simulator (`0 */5 * * * *`) upserting hourly UTC buckets in integer cents for `EC2`, `RDS`, `S3`, `Lambda`, and `CloudFront`.
+- Daily UTC budget evaluation (`COST_BUDGET`) and per-service statistical z-score anomaly detection (`COST_ANOMALY`, 24-hour minimum baseline, `mean + 3 * std` with a 5% std floor).
+- Demo spike trigger (`POST /api/costs/simulate-spike`) and 7-day stacked cost bar chart with over-budget indicators.
+
+### Insights and AI summary
+- ±15-minute signal correlation (`buildSignals` / `getRelatedSignals`) across other incidents, `sigmas: 2` cost spikes, and other services' slow checks.
+- Server-side incident summary generation (`POST /api/incidents/:id/summary`) using Groq's OpenAI-compatible chat completions API (`llama-3.1-8b-instant`) or a Gemini branch, with a deterministic per-type template fallback (`TEMPLATE`) on any failure or missing key.
+- Input sanitization stripping ASCII control characters and truncating evidence strings to 200 characters; response bodies are never sent to the LLM.
+
+### Security and platform
+- JWT authentication (`bcrypt` cost 10, `Authorization: Bearer <token>`, 401 on missing/invalid/expired tokens).
+- Helmet security headers, `CLIENT_ORIGIN` CORS, `10kb` JSON body limit, `express-mongo-sanitize`, general rate limiting (100 req / 15 min), login rate limiting (10 req / 15 min), and summary rate limiting (5 req / min per user).
+- Uniform JSON error format `{ error: { code, message, details } }` across all endpoints.
+
+---
+
+## 3. Technologies used
+
+| Layer | Technology |
 | --- | --- |
-| **Backend** | Node.js, Express, Mongoose (MongoDB), `node-cron`, Zod, JWT, `bcryptjs` |
-| **Frontend** | React 18, Vite, Tailwind CSS v4, TanStack Query, Recharts, Axios, Lucide Icons |
-| **Testing** | Vitest, Supertest |
+| Database | MongoDB (MongoDB Atlas), Mongoose |
+| Backend Runtime & Framework | Node.js (ESM), Express.js |
+| Validation & Scheduling | Zod, `node-cron`, Axios |
+| Auth & Security | `bcrypt`, `jsonwebtoken`, `helmet`, `cors`, `express-rate-limit`, `express-mongo-sanitize` |
+| Frontend | React 18, Vite, React Router (`react-router-dom`), Tailwind CSS v4 |
+| Data Fetching & Charts | TanStack Query (`@tanstack/react-query`), Axios, Recharts, Lucide React (`lucide-react`) |
+| Testing & Code Quality | Jest, Supertest, `mongodb-memory-server`, ESLint, Prettier |
+| Hosting | Vercel (client), Render (server), MongoDB Atlas (database) |
+| Development Tooling | Code0 (`frigga-lite/docs/code0-log.md`) |
 
-## Architecture
+---
+
+## 4. Application architecture
 
 ```mermaid
 flowchart LR
-  Client["React Dashboard (Vite)"] -->|REST + JWT| API["Express API Layer"]
-  API --> Services["Services (Checker, Incident Engine, Cost Simulator, Correlation, AI Summary)"]
-  Services --> Domain["Pure Domain Logic (evaluateCheck, anomaly, transitions)"]
-  Services --> DB[(MongoDB)]
-  Cron["Scheduler (node-cron)"] --> Services
-  Services -->|HTTP Probes| Targets["Monitored Endpoints"]
-  Services -.->|Optional| Gemini["Gemini API"]
+  Client["React Dashboard (Vercel)"] -->|REST + JWT| API["Express API Layer"]
+  API --> Services["Services (Auth, Service, IncidentEngine, CostSimulator, Correlation, AISummary)"]
+  Services --> Domain["Pure Domain Functions (evaluateCheck, anomaly, budget, transitions, correlate, urlGuard)"]
+  Services --> DB[(MongoDB Atlas)]
+  Scheduler["Scheduler (node-cron)"] --> Services
+  Services -->|HTTP GET Probes| Targets["Monitored URLs"]
+  Services -.->|Optional Server-Side Call| LLM["Groq / Gemini API"]
 ```
 
-### Key Design Decisions
+### Data flow
+The React dashboard polls `GET /api/dashboard` every 10 seconds via TanStack Query and sends mutations for service management, outage simulation, incident transitions, cost spikes, and AI summaries. On the server, `node-cron` runs health checks every 30 seconds and cost ticks every 5 minutes, passing raw probe and spend inputs into pure `domain/` functions before persisting `CheckResult`, `Service`, `CostLog`, and deduplicated `Incident` documents in MongoDB.
 
-- **Pure Domain Layer (`server/src/domain/`)**: Health evaluation, z-score anomaly detection, and incident transition rules are pure functions with zero database or network side effects, making unit tests fast and deterministic.
-- **App/Server Separation (`app.js` vs `server.js`)**: `app.js` exports the Express application without binding a port or starting cron jobs, allowing Supertest integration tests to run cleanly.
-- **Offline-Safe AI Summaries**: `aiSummary.service.js` calls the Gemini API only on the server when `GEMINI_API_KEY` is set and falls back to a structured heuristic summary otherwise.
+### Design decisions
+- **Database-level incident deduplication**: A partial unique index on `{ ownerId: 1, dedupKey: 1 }` where `active: true` prevents concurrent worker ticks from opening duplicate incidents, without relying on race-prone find-then-insert checks.
+- **Pure `domain/` functions**: `evaluateCheck`, `detectCostAnomaly`, `isOverBudget`, `applyTransition`, `buildSignals`, and `isSafeUrl` perform zero I/O and accept timestamps as arguments, making unit tests deterministic.
+- **Integer cents for money**: All `CostLog.amountCents` and `User.dailyBudgetCents` values are stored and summed as integer cents and divided by 100 only at display time in `client/src/lib/format.js`.
+- **Template fallback for AI summaries**: `aiSummary.js` enforces an 8-second timeout and falls back to deterministic per-type templates whenever `LLM_API_KEY` is absent or the provider fails.
+- **App/server split**: `src/app.js` exports the Express app without calling `listen`, allowing Supertest suites to run against `app.js` without starting ports or cron jobs.
 
-## Repository Structure
+### Folder structure
 
 ```text
 frigga-lite/
 ├── docs/
-│   ├── code0-log.md          # Engineering & AI workflow notes
-│   └── postman.json          # Postman API collection
+│   ├── code0-log.md
+│   └── postman.json
 ├── server/
-│   ├── app.js                # Express app configuration (no listen)
-│   ├── server.js             # DB connection, cron scheduler, HTTP server
-│   ├── scripts/seed.js       # Demo user, services, checks, costs, and incident
+│   ├── eslint.config.js
+│   ├── jest.config.js
+│   ├── package.json
+│   ├── .env.example
+│   ├── scripts/
+│   │   └── seed.js
 │   ├── src/
-│   │   ├── config/           # env.js, db.js
-│   │   ├── models/           # User, Service, CheckResult, Incident, CostLog
-│   │   ├── domain/           # evaluateCheck.js, anomaly.js, transitions.js
-│   │   ├── services/         # checker, incidentEngine, costSimulator, correlation, aiSummary
-│   │   ├── controllers/      # Thin HTTP handlers
-│   │   ├── routes/           # auth, services, incidents, costs, dashboard
-│   │   ├── middleware/       # auth, validate, errorHandler, rateLimit
-│   │   ├── jobs/             # scheduler.js
-│   │   └── utils/            # AppError, asyncHandler, logger
-│   └── tests/                # unit/ and integration/ Vitest suites
+│   │   ├── app.js
+│   │   ├── server.js
+│   │   ├── config/          (db.js, env.js)
+│   │   ├── controllers/     (authController.js, costController.js, dashboardController.js, incidentController.js, serviceController.js)
+│   │   ├── domain/          (anomaly.js, budget.js, correlate.js, evaluateCheck.js, transitions.js, urlGuard.js)
+│   │   ├── jobs/            (scheduler.js)
+│   │   ├── middleware/      (auth.js, errorHandler.js, rateLimit.js, validate.js)
+│   │   ├── models/          (CheckResult.js, CostLog.js, Incident.js, Service.js, User.js, enums.js)
+│   │   ├── routes/          (auth.js, costs.js, dashboard.js, incidents.js, services.js)
+│   │   ├── services/        (aiSummary.js, authService.js, checker.js, correlation.js, costSimulator.js, dashboardService.js, incidentEngine.js, monitorService.js, serviceService.js)
+│   │   ├── utils/           (AppError.js, asyncHandler.js, logger.js)
+│   │   └── validators/      (costSchemas.js, incidentSchemas.js, serviceSchemas.js)
+│   └── tests/
+│       ├── env.js, helpers.js, setup.js
+│       ├── integration/     (auth, contract, costs, health, incidents, monitor, services, summary)
+│       └── unit/            (aiSummary, anomaly, budget, correlate, evaluateCheck, transitions, urlGuard)
 └── client/
+    ├── index.html
+    ├── package.json
+    ├── vercel.json
+    ├── vite.config.js
+    ├── .env.example
     └── src/
-        ├── api/              # Axios client and TanStack Query hooks
-        ├── components/       # KpiCards, ServiceGrid, IncidentFeed, IncidentDrawer, LatencyChart, CostChart
-        ├── pages/            # Login, Register, Dashboard
-        ├── hooks/            # Auth context & hook
-        ├── lib/              # QueryClient setup
-        └── utils/            # Formatting and status badge styles
+        ├── App.jsx, index.css, main.jsx
+        ├── api/             (client.js, hooks.js)
+        ├── components/      (CostChart.jsx, EmptyState.jsx, Header.jsx, IncidentDrawer.jsx, IncidentFeed.jsx, KpiCards.jsx, LatencyChart.jsx, ServiceGrid.jsx, ServiceModal.jsx, Skeleton.jsx, Toast.jsx)
+        ├── hooks/           (useAuth.jsx)
+        ├── lib/             (auth.js, format.js, queryClient.js)
+        ├── pages/           (Dashboard.jsx, Login.jsx, Register.jsx)
+        └── utils/           (format.js)
 ```
 
-## Setup & Installation
+---
+
+## 5. Setup and installation
 
 ### Prerequisites
+- Node.js 20+ and npm
+- MongoDB (local instance or MongoDB Atlas URI)
 
-- **Node.js** v20+ (tested on v22.13.1)
-- **MongoDB** (local instance or MongoDB Atlas URI)
+### Clone and install
+```bash
+git clone https://github.com/Vanshika6605/Figga-Cloud-Project.git
+cd Figga-Cloud-Project/frigga-lite
 
-### 1. Server Setup
+# Server dependencies
+cd server
+npm install
 
+# Client dependencies
+cd ../client
+npm install
+```
+
+### Environment variables
+
+Server ([frigga-lite/server/.env.example](frigga-lite/server/.env.example)):
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `MONGODB_URI` | Required | — | MongoDB connection string |
+| `JWT_SECRET` | Required | — | JWT signing key (minimum 16 characters) |
+| `PORT` | Optional | `5000` | HTTP server port |
+| `NODE_ENV` | Optional | `development` | `development`, `test`, or `production` |
+| `JWT_EXPIRES_IN` | Optional | `1d` | JWT expiration duration |
+| `CLIENT_ORIGIN` | Optional | `http://localhost:5173` | Allowed CORS origin |
+| `ENABLE_WORKER` | Optional | `true` | Enables `node-cron` check and cost jobs |
+| `LLM_PROVIDER` | Optional | `groq` | `groq` or `gemini` |
+| `LLM_API_KEY` | Optional | — | API key for LLM summaries (falls back to template if unset) |
+| `LLM_MODEL` | Optional | — | Override model name (defaults to `llama-3.1-8b-instant` / `gemini-2.0-flash`) |
+
+Client ([frigga-lite/client/.env.example](frigga-lite/client/.env.example)):
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `VITE_API_URL` | Optional | `http://localhost:5000` | Base URL for backend API requests |
+
+### Seed demo data
+Create `frigga-lite/server/.env` with `MONGODB_URI` and `JWT_SECRET`, then run:
 ```bash
 cd frigga-lite/server
-cp .env.example .env
-npm install
 npm run seed
-npm run dev
 ```
+This idempotently creates `demo@frigga-lite.dev` (`Demo1234!`), 4 monitored services, 7 days of deterministic hourly `CostLog` entries (with an 8x RDS spike 3 days ago), and 3 resolved historical incidents.
 
-### 2. Client Setup
+---
 
+## 6. Instructions to run the application
+
+### Development
+Run the server and client in separate terminals:
 ```bash
+# Terminal 1 (Server)
+cd frigga-lite/server
+npm run dev
+
+# Terminal 2 (Client)
 cd frigga-lite/client
-npm install
 npm run dev
 ```
 
-The client runs on `http://localhost:5173` and proxies `/api` requests to `http://localhost:5000`.
+### Try it in one minute
+1. Open `http://localhost:5173` (or https://frigga-lite.vercel.app) and click **Use demo account** -> **Sign In**.
+2. Toggle **Simulate Outage** on any service card and wait ~60 seconds (two 30-second check ticks) to see the card switch to `DOWN` and an active `SERVICE_DOWN` incident appear.
+3. Click the incident row to open the drawer, inspect the timeline and correlated signals, click **Generate summary**, then **Acknowledge** and **Resolve** (or toggle the outage off to watch auto-resolution).
 
-### Environment Variables (`frigga-lite/server/.env`)
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `MONGODB_URI` | *(required)* | MongoDB connection string |
-| `JWT_SECRET` | *(required, min 16 chars)* | Secret key for signing JWTs |
-| `PORT` | `5000` | HTTP server port |
-| `NODE_ENV` | `development` | Runtime environment |
-| `JWT_EXPIRES_IN` | `1d` | JWT expiration window |
-| `CLIENT_ORIGIN` | `http://localhost:5173` | Allowed CORS origin |
-| `ENABLE_WORKER` | `true` | Enables background health-check and cost cron jobs |
-| `LLM_PROVIDER` | *(optional, default `groq`)* | LLM provider (`groq` or `gemini`) |
-| `LLM_API_KEY` | *(optional)* | Provider API key (falls back to template without it) |
-| `LLM_MODEL` | *(optional)* | Model override (e.g. `llama-3.1-8b-instant`) |
-
-### Demo Credentials
-
-Running `npm run seed` creates a pre-populated account with sample services, check history, cost logs, and an open incident:
-
-- **Email**: `demo@frigga-lite.dev`
-- **Password**: `Demo1234!`
-
-## Deployment (Render + Vercel + MongoDB Atlas)
-
-### Environment Variables by Platform
-
-| App | Platform | Variable | Value / Notes |
-| --- | --- | --- | --- |
-| Server | Render | `MONGODB_URI` | MongoDB Atlas connection string |
-| Server | Render | `JWT_SECRET` | Random string (minimum 16 characters) |
-| Server | Render | `JWT_EXPIRES_IN` | `1d` |
-| Server | Render | `NODE_ENV` | `production` |
-| Server | Render | `PORT` | `5000` (or platform-assigned) |
-| Server | Render | `CLIENT_ORIGIN` | Exact Vercel frontend URL (no trailing slash) |
-| Server | Render | `ENABLE_WORKER` | `true` |
-| Server | Render | `LLM_PROVIDER` | `groq` or `gemini` (optional) |
-| Server | Render | `LLM_API_KEY` | Provider API key (optional; template fallback works without it) |
-| Server | Render | `LLM_MODEL` | e.g. `llama-3.1-8b-instant` (optional) |
-| Client | Vercel | `VITE_API_URL` | Deployed Render backend URL (no trailing slash) |
-
-### Deployment Order
-
-1. **MongoDB Atlas**: Create a cluster and database user, and allow network access (`0.0.0.0/0` for Render's dynamic IPs).
-2. **Render (Backend)**: Create a Web Service with root directory `frigga-lite/server`, build command `npm install`, start command `npm start` (`node src/server.js`), and set the Server environment variables above.
-3. **Seed Demo Data**: Run `npm run seed` once against the Atlas `MONGODB_URI` (and optionally set `SEED_API_URL` to your Render URL).
-4. **Vercel (Frontend)**: Import the repo with root directory `frigga-lite/client`, set `VITE_API_URL` to the Render URL, and deploy (`vercel.json` rewrites non-file routes to `/index.html` for React Router).
-5. **Update CORS**: Set `CLIENT_ORIGIN` on Render to the deployed Vercel URL and redeploy.
-6. **Keep-Alive**: Render free-tier web services sleep when idle (which pauses `node-cron`); configure an external pinger on `GET /health` every 5 minutes if using a free tier.
-
-## Testing & Build
-
+### Tests, lint, and production commands
 ```bash
-# Run server unit and integration tests
+# Server tests & coverage
 cd frigga-lite/server
 npm test
+npm run test:coverage
+npm run lint
+npm run format
 
-# Build client production bundle
+# Server production start
+npm start
+
+# Client production build & preview
 cd frigga-lite/client
 npm run build
+npm run preview
 ```
 
-## Known Limitations
+### API overview
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | No | Liveness check (`{ status, uptime }`) |
+| `POST /api/auth/register` | No | Register user (`201 { user, token }`) |
+| `POST /api/auth/login` | No | Sign in (`200 { user, token }`, 10 req / 15 min) |
+| `GET /api/auth/me` | Yes | Restore authenticated user |
+| `GET /api/dashboard` | Yes | Aggregated KPIs, services with 24h uptime, open incidents, latency and cost series |
+| `GET /api/services` | Yes | List user services |
+| `POST /api/services` | Yes | Create service (SSRF guarded, max 10 per user) |
+| `PATCH /api/services/:id` | Yes | Partial strict update |
+| `DELETE /api/services/:id` | Yes | Delete service, checks, and auto-resolve active incidents |
+| `POST /api/services/:id/simulate-outage` | Yes | Toggle synthetic `503` outage |
+| `GET /api/services/:id/checks` | Yes | Recent check results (`limit` 1..200) |
+| `GET /api/incidents` | Yes | Paginated, filtered incident list |
+| `GET /api/incidents/:id` | Yes | Incident detail with timeline and correlated signals |
+| `PATCH /api/incidents/:id/acknowledge` | Yes | Transition `OPEN` -> `ACKNOWLEDGED` |
+| `PATCH /api/incidents/:id/resolve` | Yes | Transition `OPEN` or `ACKNOWLEDGED` -> `RESOLVED` |
+| `POST /api/incidents/:id/summary` | Yes | Generate AI or template summary (5 req / min per user) |
+| `GET /api/costs` | Yes | Daily spend totals by service (`days` 1..30) |
+| `POST /api/costs/simulate-spike` | Yes | Inject cost spike and run budget/anomaly alerts |
 
-- **Simulated Cloud Costs**: Spend metrics are generated by `costSimulator.service.js` rather than fetched from a live cloud billing API.
-- **In-Process Scheduler**: `node-cron` runs inside the Express process; horizontal scaling across multiple server instances would require an external job queue or distributed leader lock.
-- **Polling Updates**: The dashboard refreshes via TanStack Query polling rather than WebSockets.
-- **No External Alert Channels**: Incidents are surfaced in the UI without email or Slack webhook dispatch.
+---
+
+## 7. Screenshots or a short demonstration
+
+- **Live Demo**: https://frigga-lite.vercel.app
+- **Demo GIF**: `TODO` — `frigga-lite/docs/demo.gif` is not yet recorded.
+
+| View | File |
+| --- | --- |
+| Dashboard | `TODO` — add screenshot in `frigga-lite/docs/screenshots/` |
+| Incident detail | `TODO` — add screenshot in `frigga-lite/docs/screenshots/` |
+| Cost chart | `TODO` — add screenshot in `frigga-lite/docs/screenshots/` |
+
+---
+
+## 8. AI development experience
+
+- I kept architecture notes in [frigga-lite/docs/code0-log.md](frigga-lite/docs/code0-log.md) covering the pure domain layer, the `app.js` / `server.js` split, and the offline-safe AI summary fallback.
+- `TODO` — expand [frigga-lite/docs/code0-log.md](frigga-lite/docs/code0-log.md) with my first-person summary of planning, reviewing diffs, and verifying each phase before summarizing it here.
+
+---
+
+## 9. Specific tasks where I used Code0
+
+[frigga-lite/docs/code0-log.md](frigga-lite/docs/code0-log.md) currently records three architectural decisions rather than individual prompt/verification entries:
+
+1. **Pure Domain Layer (`server/src/domain`)**: Isolated `evaluateCheck.js`, `anomaly.js`, and `transitions.js` from Mongoose and HTTP transport for deterministic unit testing.
+2. **Separated Express App (`app.js` vs `server.js`)**: Exported the configured Express instance without binding a port to enable Supertest integration tests.
+3. **Offline-Safe AI Summary**: Structured AI summary generation to use an LLM key when configured and fall back to a deterministic structured summary when offline.
+
+- `TODO` — add the 3 to 5 per-task entries (`Task`, `Prompt`, `How Code0 helped`, `What I verified myself`, `What was wrong or incomplete`, `Outcome` with commit link) to [frigga-lite/docs/code0-log.md](frigga-lite/docs/code0-log.md) and mirror them here.
+
+---
+
+## Testing
+
+```bash
+cd frigga-lite/server
+npm test
+npm run test:coverage
+```
+
+Observed results from running `npm run test:coverage` in `frigga-lite/server` (using Jest, Supertest, and `mongodb-memory-server`):
+- **Test suites**: 15 passed, 15 total
+- **Tests**: 55 passed, 55 total
+- **`src/domain/` coverage**: 94.16% Statements, 82.03% Branches, 100% Functions, 99.13% Lines
+- **`src/services/` coverage**: 96.84% Statements, 73.27% Branches, 100% Functions, 96.70% Lines
+
+---
+
+## Known limitations
+
+- **Simulated cloud costs**: Cost data is generated by `costSimulator.js` rather than fetched from AWS Cost Explorer or another cloud billing API.
+- **In-process scheduler**: `node-cron` runs inside the Express server process; running multiple server instances would duplicate check ticks (though the Mongo partial unique index still prevents duplicate incidents).
+- **Polling instead of WebSockets**: The React dashboard polls `GET /api/dashboard` and `GET /api/incidents` every 10 seconds rather than using WebSockets or SSE.
+- **No external notifications**: Incidents appear in the dashboard UI without email, Slack, or PagerDuty dispatch.
+- **Free-tier sleep**: Render's free-tier web service sleeps after inactivity, which pauses background cron jobs unless an external pinger hits `/health`.

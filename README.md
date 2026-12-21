@@ -4,7 +4,6 @@ A one-page MERN control plane that unifies HTTP service health monitoring, dedup
 
 - **Live App**: https://frigga-lite.vercel.app
 - **API Health Check**: https://figga-cloud-project.onrender.com/health *(free-tier Render instance may take ~30 seconds to wake on the first request)*
-- **Demo GIF**: `TODO` — record and add `frigga-lite/docs/demo.gif`
 - **Repository**: https://github.com/Vanshika6605/Figga-Cloud-Project
 
 > **Demo Login**  
@@ -256,7 +255,6 @@ npm run preview
 ## 7. Screenshots or a short demonstration
 
 - **Live Demo**: https://frigga-lite.vercel.app
-- **Demo GIF**: `TODO` — `frigga-lite/docs/demo.gif` is not yet recorded.
 
 | View | File |
 | --- | --- |
